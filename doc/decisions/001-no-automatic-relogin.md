@@ -1,11 +1,12 @@
 # 001 - No automatic re-login after the server detaches the device
 
-Status: Accepted (2026-12-02; Erik may revise)
+Status: Accepted (2026-12-01; Erik may revise)
 
 ## Context
 
 `register-device` returns the id of the subscriber that the device belongs to. After a
-server-side subscriber erase (backend PR #212), a dead-token purge (#205) or `delete-device`,
+server-side subscriber erase (backend PR #212, decision 018), a dead-token purge (#205, decision
+023) or `delete-device`,
 that id can differ from the cached subscriber. The SDK still holds the old name, email and phone.
 
 ## Decision

@@ -8,7 +8,7 @@ None.
 
 | Feature | Date | Doc |
 | --- | --- | --- |
-| Device recovery (0.4.0), PR open | 2026-12-02 | [features/device-recovery.md](features/device-recovery.md) |
+| Device recovery (0.4.0), PR open | 2026-12-01 | [features/device-recovery.md](features/device-recovery.md) |
 
 ## Backlog
 

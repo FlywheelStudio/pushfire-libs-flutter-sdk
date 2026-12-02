@@ -1,7 +1,12 @@
 # Device recovery
 
-Version 0.4.0. Supports backend PRs #205 (dead tokens marked `devices.invalidated_at`), #212
-(subscriber erase, delete-device), #200 (token unique per project) and #199 (error codes).
+Version 0.4.0. Supports these backend changes (decision numbers are in the backend repo
+`docs/decisions`; PR numbers can change on a restack):
+
+- PR #205, decision 023: dead tokens marked `devices.invalidated_at`.
+- PR #212, decision 018: subscriber lifecycle (erase, delete-device).
+- PR #200: token unique per project.
+- PR #199, decision 016: error codes.
 
 ## What it does
 
@@ -46,8 +51,10 @@ logout cases; erase with the device kept and deleted; error shapes; auth listene
 
 ## Gotchas
 
-- Backend PR #212, as of 2026-12-02, deletes the devices that belong only to the erased
-  subscriber. The brief said it re-attaches them to an anonymous subscriber. The SDK handles both:
-  a deleted device goes through the 404 recovery; a kept device logs in with the cached id.
+- A subscriber erase (backend PR #212, decision 018) does not delete the devices. It moves each
+  device to a new anonymous subscriber. The next `register-device` returns the new subscriber id,
+  so the SDK takes the "subscriber changed" path and emits `onSubscriberLoggedOut`. Only
+  `delete-device` removes a device and starts the 404 recovery. The SDK also handles a deleted
+  device after an erase, in case a later backend change deletes devices.
 - A device id cleared by a failed recovery stays cleared. The next registration creates a new
   device.

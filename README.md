@@ -19,7 +19,7 @@ Add this to your package's `pubspec.yaml` file:
 
 ```yaml
 dependencies:
-  pushfire_sdk: ^1.0.0
+  pushfire_sdk: ^0.4.0
 ```
 
 Then run:
@@ -559,7 +559,7 @@ The SDK handles platform-specific permission requirements:
 
 - **iOS**: Uses Firebase Messaging's permission system with appropriate settings for alerts, badges, and sounds
 - **Android**: Handles runtime permissions for Android 13+ (API level 33+) and gracefully handles older versions
-- **Web**: Requests browser notification permissions through Firebase Messaging
+- **Web**: Not supported. On web the SDK does nothing: `initialize()` logs a warning and returns, and the other calls return early
 
 ### Handling Permanently Denied Permission
 
