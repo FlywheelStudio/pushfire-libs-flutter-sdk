@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import '../config/pushfire_config.dart';
 import '../exceptions/pushfire_exceptions.dart';
@@ -149,13 +150,9 @@ class PushFireApiClient {
     try {
       final decoded = json.decode(body);
       if (decoded is Map<String, dynamic>) {
-        // Try the known shapes, then fall back to the whole body so the caller
-        // always sees the server's actual response, not a generic string.
-        errorMessage = decoded['message'] as String? ??
-            decoded['error'] as String? ??
-            _extractErrorsList(decoded['errors']) ??
-            body.trim();
-        errorCode = decoded['code'] as String?;
+        final parsed = parseErrorBody(decoded);
+        errorMessage = parsed.message ?? body.trim();
+        errorCode = parsed.code;
       } else {
         // Valid JSON but not an object (array, string, number) — show it raw.
         errorMessage = body.trim();
@@ -181,7 +178,43 @@ class PushFireApiClient {
     );
   }
 
-  /// Extract and join messages from a validation-style `errors` array, e.g.
+  /// Reads the code and message of an API error body.
+  ///
+  /// The API (backend PR #199 and later) sends
+  /// `{"error": "...", "errors": [{"code": "...", "message": "..."}]}`. Older
+  /// backends send `{"error": "..."}` or `{"message": "..."}`, and validation
+  /// errors `{"errors": [{"path": "...", "message": "..."}]}`.
+  ///
+  /// Order: `errors[0].code` and the joined `errors[].message`, then `message`,
+  /// then `error`. The code falls back to a top-level `code` string. A value of
+  /// an unexpected type is ignored, never cast, so an unknown shape cannot
+  /// throw.
+  @visibleForTesting
+  static ({String? code, String? message}) parseErrorBody(
+      Map<String, dynamic> decoded) {
+    final errors = decoded['errors'];
+    String? code;
+    if (errors is List) {
+      for (final entry in errors) {
+        if (entry is Map && entry['code'] is String) {
+          code = entry['code'] as String;
+          break;
+        }
+      }
+    }
+    final topCode = decoded['code'];
+    code ??= topCode is String ? topCode : null;
+
+    final message = _extractErrorsList(errors) ??
+        _nonEmptyString(decoded['message']) ??
+        _nonEmptyString(decoded['error']);
+    return (code: code, message: message);
+  }
+
+  static String? _nonEmptyString(dynamic value) =>
+      value is String && value.isNotEmpty ? value : null;
+
+  /// Extract and join messages from an `errors` array, e.g.
   /// `{"errors":[{"path":"data.phone","message":"Phone is required"}]}`.
   /// Returns null when [errors] is not a non-empty list carrying messages.
   static String? _extractErrorsList(dynamic errors) {

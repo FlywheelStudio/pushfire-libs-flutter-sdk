@@ -24,6 +24,21 @@ class DeviceService {
   static const String _notificationPreferenceKey =
       'pushfire_notification_preference';
 
+  /// When register-device last succeeded, as milliseconds since the epoch
+  /// (UTC), stored as a string. The Swift SDK uses the same key and format.
+  static const String lastRegisteredAtKey = 'pushfire_last_registered_at';
+
+  /// The longest time between two register-device calls. The backend marks a
+  /// device whose FCM token fails as invalidated; register-device clears the
+  /// mark. A device that calls it daily is never purged as dead while the app
+  /// is in use.
+  static const Duration reRegisterInterval = Duration(hours: 24);
+
+  /// The first wait after a failed device recovery. It doubles on each further
+  /// failure, up to [maxRecoveryBackoff].
+  static const Duration initialRecoveryBackoff = Duration(seconds: 30);
+  static const Duration maxRecoveryBackoff = Duration(hours: 1);
+
   @visibleForTesting
   final Future<bool> Function()? isPushNotificationEnabledOverride;
   @visibleForTesting
@@ -33,6 +48,17 @@ class DeviceService {
   @visibleForTesting
   final Future<bool> Function()? openAppSettingsOverride;
 
+  /// The current time. Injectable so tests control the 24-hour check.
+  final DateTime Function() _clock;
+
+  /// The wait before a recovery re-registers the device.
+  final Duration _recoveryDelay;
+
+  /// Called after every successful register-device call with the subscriber
+  /// id the server returned for this device. [SubscriberService] uses it to
+  /// drop a cached subscriber that the device no longer belongs to.
+  Future<void> Function(String? subscriberId)? onRegisteredSubscriber;
+
   DeviceService(
     this._apiClient,
     this._config, {
@@ -40,7 +66,14 @@ class DeviceService {
     this.getDeviceInfoOverride,
     this.getFcmTokenOverride,
     this.openAppSettingsOverride,
-  });
+    @visibleForTesting DateTime Function()? clock,
+    @visibleForTesting Duration recoveryDelay = const Duration(seconds: 1),
+  })  : _clock = clock ?? DateTime.now,
+        _recoveryDelay = recoveryDelay;
+
+  /// Recovery backoff state. See [_beginRecovery].
+  int _recoveryFailures = 0;
+  DateTime? _recoveryBlockedUntil;
 
   /// The registration currently in flight, if any. See [registerDevice].
   Future<Device>? _inFlightRegistration;
@@ -119,6 +152,8 @@ class DeviceService {
       final lastPermissionStatus = await _getLastPermissionStatus();
 
       Device registeredDevice;
+      // True once this run has called register-device successfully.
+      var calledRegister = false;
 
       if (existingDeviceId != null && lastFcmToken == fcmToken) {
         // Device already registered with same FCM token
@@ -130,24 +165,39 @@ class DeviceService {
             lastPermissionStatus != osPermission) {
           PushFireLogger.info(
               'Device permission status changed - updating device with ID: $existingDeviceId');
-          registeredDevice =
-              await _updateDevice(device.copyWith(id: existingDeviceId));
+          final result = await _updateDeviceRecoveringInPlace(
+              device.copyWith(id: existingDeviceId));
+          registeredDevice = result.device;
+          calledRegister = result.reRegistered;
         } else {
           PushFireLogger.info(
               'Device already registered with ID: $existingDeviceId');
           registeredDevice = device.copyWith(id: existingDeviceId);
         }
+
+        // Daily re-register: register-device is idempotent for the same token
+        // and clears the server's invalidated mark. Only when the token is
+        // unchanged: a POST with a new token would create a second device row.
+        if (!calledRegister && await isRegistrationDue()) {
+          PushFireLogger.info('Daily device re-registration is due');
+          registeredDevice = await _registerNewDevice(device);
+          calledRegister = true;
+        }
       } else if (existingDeviceId != null) {
         // Device registered but FCM token changed - update
         PushFireLogger.info('Updating device with new FCM token');
-        registeredDevice =
-            await _updateDevice(device.copyWith(id: existingDeviceId));
+        final result = await _updateDeviceRecoveringInPlace(
+            device.copyWith(id: existingDeviceId));
+        registeredDevice = result.device;
       } else {
         // New device registration
         PushFireLogger.info('Registering new device');
         registeredDevice = await _registerNewDevice(device);
-        // Save default notification preference on first registration
-        await _saveNotificationPreference(true);
+        // Save the default preference on first registration only. A
+        // recovery also lands here, and must keep an existing opt-out.
+        if (savedPreference == null) {
+          await _saveNotificationPreference(true);
+        }
       }
 
       // Save device info
@@ -169,10 +219,27 @@ class DeviceService {
     }
   }
 
-  /// Register a new device
+  /// Whether register-device is due: never called, called more than
+  /// [reRegisterInterval] ago, or the stored time is in the future (the clock
+  /// moved back) or unreadable.
+  Future<bool> isRegistrationDue() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(lastRegisteredAtKey);
+    final millis = raw == null ? null : int.tryParse(raw);
+    if (millis == null) return true;
+    final last = DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true);
+    final now = _clock().toUtc();
+    if (last.isAfter(now)) return true;
+    return now.difference(last) >= reRegisterInterval;
+  }
+
+  /// Register the device with register-device and record the time.
+  ///
+  /// The server answers with the device id and the id of the subscriber the
+  /// device belongs to. For a known token it returns the existing ids.
   Future<Device> _registerNewDevice(Device device) async {
     try {
-      final deviceData = {'data': device.toJson()};
+      final deviceData = {'data': _withoutId(device).toJson()};
       final response = await _apiClient.post('register-device', deviceData);
 
       // Extract device ID from response
@@ -191,6 +258,17 @@ class DeviceService {
             'Device registration succeeded but no device ID returned');
       }
 
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(lastRegisteredAtKey,
+          _clock().toUtc().millisecondsSinceEpoch.toString());
+
+      final subscriberId = _stringField(response, 'subscriberId');
+      try {
+        await onRegisteredSubscriber?.call(subscriberId);
+      } catch (e) {
+        PushFireLogger.warning('Subscriber check after registration failed', e);
+      }
+
       return device.copyWith(id: deviceId);
     } on PushFireException {
       rethrow;
@@ -198,6 +276,108 @@ class DeviceService {
       PushFireLogger.error('Unexpected error registering new device', e);
       throw PushFireDeviceException('Failed to register device: $e',
           originalError: e);
+    }
+  }
+
+  static String? _stringField(Map<String, dynamic> response, String key) {
+    final value = response[key];
+    if (value is String) return value;
+    final data = response['data'];
+    if (data is Map && data[key] is String) return data[key] as String;
+    return null;
+  }
+
+  static Device _withoutId(Device device) => Device(
+        fcmToken: device.fcmToken,
+        os: device.os,
+        osVersion: device.osVersion,
+        language: device.language,
+        manufacturer: device.manufacturer,
+        model: device.model,
+        appVersion: device.appVersion,
+        pushNotificationEnabled: device.pushNotificationEnabled,
+      );
+
+  /// Throws [original] when a recent recovery failed and the backoff has not
+  /// run out. Otherwise waits [_recoveryDelay].
+  Future<void> _beginRecovery(PushFireApiException original) async {
+    final blockedUntil = _recoveryBlockedUntil;
+    if (blockedUntil != null && _clock().isBefore(blockedUntil)) {
+      PushFireLogger.warning(
+          'Device recovery skipped: backing off until $blockedUntil');
+      throw original;
+    }
+    if (_recoveryDelay > Duration.zero) {
+      await Future<void>.delayed(_recoveryDelay);
+    }
+  }
+
+  void _recoverySucceeded() {
+    _recoveryFailures = 0;
+    _recoveryBlockedUntil = null;
+  }
+
+  void _recoveryFailed() {
+    _recoveryFailures++;
+    var wait =
+        initialRecoveryBackoff * (1 << (_recoveryFailures - 1).clamp(0, 16));
+    if (wait > maxRecoveryBackoff) wait = maxRecoveryBackoff;
+    _recoveryBlockedUntil = _clock().add(wait);
+  }
+
+  /// PATCH update-device. Inside a registration, recover from a 404
+  /// `device_not_found` without re-entering [registerDevice] (that would join
+  /// this registration and never finish): clear the id, call register-device,
+  /// then retry the PATCH once with the new id.
+  Future<({Device device, bool reRegistered})> _updateDeviceRecoveringInPlace(
+      Device device) async {
+    try {
+      return (device: await _updateDevice(device), reRegistered: false);
+    } on PushFireApiException catch (e) {
+      if (!e.isDeviceNotFound) rethrow;
+      PushFireLogger.warning(
+          'Device ${device.id} not found on the server - re-registering');
+      await _beginRecovery(e);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(_deviceIdKey);
+        final registered = await _registerNewDevice(device);
+        await prefs.setString(_deviceIdKey, registered.id!);
+        final retried = await _updateDevice(registered);
+        _recoverySucceeded();
+        return (device: retried, reRegistered: true);
+      } catch (_) {
+        _recoveryFailed();
+        rethrow;
+      }
+    }
+  }
+
+  /// Recover from a 404 `device_not_found` outside a registration (login,
+  /// logout, notification preference): clear the stored device id, register
+  /// the device again with the current token, then run [retry] once with the
+  /// new device.
+  ///
+  /// At most one recovery per operation: [retry] must not recover again. If
+  /// the registration or the retry fails, later recoveries wait with
+  /// exponential backoff and rethrow [original] in the meantime. The stored
+  /// device id stays cleared, because the server said it does not exist; the
+  /// next registration then creates a new device.
+  Future<T> recoverAndRetry<T>(
+    PushFireApiException original,
+    Future<T> Function(Device device) retry,
+  ) async {
+    await _beginRecovery(original);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_deviceIdKey);
+      final device = await registerDevice();
+      final result = await retry(device);
+      _recoverySucceeded();
+      return result;
+    } catch (_) {
+      _recoveryFailed();
+      rethrow;
     }
   }
 
@@ -593,7 +773,16 @@ class DeviceService {
         pushNotificationEnabled: enabled,
       );
 
-      await _updateDevice(device);
+      try {
+        await _updateDevice(device);
+      } on PushFireApiException catch (e) {
+        if (!e.isDeviceNotFound) rethrow;
+        PushFireLogger.warning(
+            'Device $deviceId not found on the server - re-registering');
+        // One retry, with the new id.
+        await recoverAndRetry(
+            e, (recovered) => _updateDevice(device.copyWith(id: recovered.id)));
+      }
 
       // Persist locally only after the server confirms. If the PATCH
       // throws, local state must not diverge from the server, otherwise a
@@ -669,6 +858,7 @@ class DeviceService {
     await prefs.remove(_fcmTokenKey);
     await prefs.remove(_lastPermissionStatusKey);
     await prefs.remove(_notificationPreferenceKey);
+    await prefs.remove(lastRegisteredAtKey);
     PushFireLogger.info('Device data cleared');
   }
 

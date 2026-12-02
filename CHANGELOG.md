@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.0]
+
+### Added
+- **Daily re-register.** The SDK calls `register-device` at least once every 24 hours, even when the FCM token and the permission did not change. It checks on `initialize()`, on an FCM token refresh and on app resume, and stores the time of the last successful call (`pushfire_last_registered_at`). PushFire marks a device whose token fails as invalidated; `register-device` clears the mark, so a device in use is not purged as dead.
+- **Recovery from a deleted device.** When `update-device`, `login-subscriber`, `logout-subscriber` or `setNotificationEnabled` gets `404 device_not_found` (or a "device not found" message from an older backend), the SDK clears the stored device id, registers again with the current token and retries once with the new id. One recovery per operation; after a failed recovery the SDK backs off for 30 seconds, doubling up to 1 hour. A gateway 404 ("Requested function was not found") and `subscriber_not_found` do not start a recovery.
+- `PushFireApiException.isDeviceNotFound` and `isSubscriberDeviceNotFound`.
+
+### Changed
+- **The cached subscriber is cleared when the server moved the device.** If `register-device` returns a subscriber id that differs from the cached one (for example after a server-side subscriber erase), the SDK clears the cached subscriber and emits `onSubscriberLoggedOut`. It does not log in again by itself.
+- **`logoutSubscriber()` no longer throws on `subscriber_device_not_found`.** The device is already detached from the subscriber, so the SDK clears the local session and returns.
+- **Error parsing reads the new API error shape.** `PushFireApiException.code` comes from `errors[0].code`, and the message from `errors[].message`, then `message`, then `error`. A field of an unexpected type is ignored instead of failing the parse.
+- A recovery registration keeps a saved `setNotificationEnabled(false)`. The default preference is written only when none is saved.
+
+### Fixed
+- **Automatic login and logout from the Firebase or Supabase auth listener no longer raise an uncaught async error.** The listeners called `loginSubscriber()` and `logoutSubscriber()` without awaiting or catching them. Errors are now caught and logged.
+
 ## [0.3.4]
 
 ### Fixed
