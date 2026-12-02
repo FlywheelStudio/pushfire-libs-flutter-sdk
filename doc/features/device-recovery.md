@@ -20,7 +20,7 @@ Version 0.4.0. Supports backend PRs #205 (dead tokens marked `devices.invalidate
   `isRegistrationDue()` is true, POST `register-device`. A changed token still PATCHes
   `update-device` (a POST would create a second device row). The time of each successful
   `register-device` goes to `pushfire_last_registered_at` (milliseconds since the epoch, UTC, as a
-  string; the Swift SDK uses the same key). A missing, unreadable or future time is due.
+  string; the Swift SDK uses the same key). A missing or unreadable time, or one more than a minute in the future, is due.
 - Checks run on `initialize()`, on FCM token refresh and on app resume.
 - `PushFireApiException.isDeviceNotFound`: HTTP 404 and code `device_not_found`, or a message with
   "device" and "not found"/"does not exist". "Subscriber device not found" is excluded. Login on
