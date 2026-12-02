@@ -19,7 +19,7 @@ Add this to your package's `pubspec.yaml` file:
 
 ```yaml
 dependencies:
-  pushfire_sdk: ^1.0.0
+  pushfire_sdk: ^0.4.0
 ```
 
 Then run:
@@ -559,7 +559,7 @@ The SDK handles platform-specific permission requirements:
 
 - **iOS**: Uses Firebase Messaging's permission system with appropriate settings for alerts, badges, and sounds
 - **Android**: Handles runtime permissions for Android 13+ (API level 33+) and gracefully handles older versions
-- **Web**: Requests browser notification permissions through Firebase Messaging
+- **Web**: Not supported. On web the SDK does nothing: `initialize()` logs a warning and returns, and the other calls return early
 
 ### Handling Permanently Denied Permission
 
@@ -619,6 +619,17 @@ The SDK automatically:
 - Continues device registration even if permissions are denied
 - Detects permission changes made in the OS settings when the app returns to the foreground, and re-registers the device to sync the change to PushFire
 - Exposes `syncNotificationPermission()` to force that sync on demand, and `openNotificationSettings()` to deep-link the user into the settings app
+
+## Device Registration and Recovery
+
+The SDK keeps the device registered without app code:
+
+- **Daily re-register.** The SDK calls `register-device` at least once every 24 hours, even when the FCM token and the permission did not change. It checks on `initialize()`, on an FCM token refresh, and when the app returns to the foreground. The call is idempotent for the same token. It also tells PushFire that the token is still in use, so PushFire does not remove the device as dead.
+- **Device not found.** If PushFire answers `404` with code `device_not_found` (or a "device not found" message from an older backend) to `update-device`, `login-subscriber`, `logout-subscriber` or `setNotificationEnabled`, the SDK clears the stored device id, registers the device again with the current token, and retries the request once with the new id. It never retries more than once. After a failed recovery, it waits 30 seconds, doubling up to 1 hour, before it tries again.
+- **Subscriber removed on the server.** If `register-device` reports that this device now belongs to a different subscriber (for example after you erase the subscriber on the server), the SDK clears the cached subscriber and emits `onSubscriberLoggedOut`. It does not log the subscriber in again by itself. Call `loginSubscriber()` again if the user is still signed in.
+- **Logout after an erase.** If the server answers `subscriber_device_not_found`, the device is already detached from that subscriber. `logoutSubscriber()` clears the local session and does not throw.
+
+`PushFireApiException.code` holds the server's stable error code (for example `device_not_found`). The SDK reads `errors[].code` and `errors[].message`, and falls back to the top-level `message` and `error` fields of older backends.
 
 ## Error Types
 

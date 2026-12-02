@@ -15,8 +15,7 @@ void main() async {
   try {
     await PushFireSDK.initialize(
       PushFireConfig(
-        apiKey:
-            'YOUR_PUSHFIRE_API_KEY', // Replace with your actual API key
+        apiKey: 'YOUR_PUSHFIRE_API_KEY', // Replace with your actual API key
         enableLogging: true, // Enable for debugging
         timeoutSeconds: 30,
         // TEMP (device happy-path test): standard prompt to fetch a real token

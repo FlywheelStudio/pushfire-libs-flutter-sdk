@@ -14,7 +14,29 @@ class SubscriberService {
   static const String _subscriberIdKey = 'pushfire_subscriber_id';
   static const String _subscriberDataKey = 'pushfire_subscriber_data';
 
-  SubscriberService(this._apiClient, this._deviceService);
+  /// Called when the server no longer links this device to the cached
+  /// subscriber, after the cached subscriber was cleared.
+  void Function()? onSubscriberDetached;
+
+  SubscriberService(this._apiClient, this._deviceService) {
+    _deviceService.onRegisteredSubscriber = _handleRegisteredSubscriber;
+  }
+
+  /// Compare the subscriber id that register-device returned with the cached
+  /// one. A different id means the server moved the device to another
+  /// subscriber: the cached subscriber was erased, the device was deleted and
+  /// registered again, or another session logged out. The cached subscriber
+  /// is then stale, so clear it. The SDK does not log in again by itself:
+  /// that would recreate a subscriber that was erased on purpose.
+  Future<void> _handleRegisteredSubscriber(String? subscriberId) async {
+    if (subscriberId == null) return;
+    final cachedId = await getSubscriberId();
+    if (cachedId == null || cachedId == subscriberId) return;
+    PushFireLogger.warning('Device now belongs to subscriber $subscriberId, '
+        'not the cached subscriber $cachedId - clearing the cached subscriber');
+    await clearSubscriberData();
+    onSubscriberDetached?.call();
+  }
 
   /// Login or register a subscriber
   Future<Subscriber> loginSubscriber({
@@ -29,32 +51,45 @@ class SubscriberService {
       PushFireLogger.info('Starting subscriber login: $externalId');
 
       // Get device ID
-      final deviceId = await _deviceService.getDeviceId();
-      if (deviceId == null) {
+      final storedDeviceId = await _deviceService.getDeviceId();
+      if (storedDeviceId == null) {
         throw const PushFireSubscriberException(
           'Device not registered. Call registerDevice() first.',
         );
       }
 
-      // Create subscriber data
-      final subscriberData = {
-        'data': {
-          'deviceId': deviceId,
-          'externalId': externalId,
-          if (name != null) 'name': name,
-          if (email != null) 'email': email,
-          if (phone != null) 'phone': phone,
-          if (metadata != null) 'metadata': metadata,
-          if (timezone != null) 'timezone': timezone,
-        },
-      };
+      var deviceId = storedDeviceId;
+
+      // Built per attempt, so a retry carries the new device id.
+      Map<String, dynamic> body(String id) => {
+            'data': {
+              'deviceId': id,
+              'externalId': externalId,
+              if (name != null) 'name': name,
+              if (email != null) 'email': email,
+              if (phone != null) 'phone': phone,
+              if (metadata != null) 'metadata': metadata,
+              if (timezone != null) 'timezone': timezone,
+            },
+          };
 
       PushFireLogger.info(
-          'Logging in subscriber with data: ${PushFireLogger.redact(subscriberData)}');
+          'Logging in subscriber with data: ${PushFireLogger.redact(body(deviceId))}');
 
-      // Make API call
-      final response =
-          await _apiClient.post('login-subscriber', subscriberData);
+      Map<String, dynamic> response;
+      try {
+        response = await _apiClient.post('login-subscriber', body(deviceId));
+      } on PushFireApiException catch (e) {
+        if (!e.isDeviceNotFound) rethrow;
+        // The server deleted the device (an erase, a dead-token purge or
+        // delete-device). Register again and retry the login once.
+        PushFireLogger.warning(
+            'Device $deviceId not found on the server - re-registering');
+        response = await _deviceService.recoverAndRetry(e, (recovered) {
+          deviceId = recovered.id!;
+          return _apiClient.post('login-subscriber', body(deviceId));
+        });
+      }
 
       // Extract subscriber ID from response
       String? subscriberId;
@@ -165,7 +200,32 @@ class SubscriberService {
         },
       };
 
-      await _apiClient.post('logout-subscriber', logoutData);
+      try {
+        await _apiClient.post('logout-subscriber', logoutData);
+      } on PushFireApiException catch (e) {
+        if (e.isSubscriberDeviceNotFound) {
+          // The device no longer belongs to this subscriber (for example
+          // after a server-side erase). The server state is already logged
+          // out, so clear locally and finish.
+          PushFireLogger.info(
+              'Device is no longer linked to the subscriber - clearing locally');
+        } else if (e.isDeviceNotFound) {
+          // The device is gone. A new registration attaches it to an
+          // anonymous subscriber, which is the logged-out state, so the
+          // logout is not retried.
+          PushFireLogger.warning(
+              'Device $deviceId not found on the server - re-registering');
+          await clearSubscriberData();
+          try {
+            await _deviceService.recoverAndRetry(e, (_) async {});
+          } catch (recoveryError) {
+            PushFireLogger.warning(
+                'Re-registration after logout failed', recoveryError);
+          }
+        } else {
+          rethrow;
+        }
+      }
 
       // Clear local data
       await clearSubscriberData();

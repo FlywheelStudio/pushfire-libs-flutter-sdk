@@ -123,6 +123,12 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     _apiClient = PushFireApiClient(config);
     _deviceService = DeviceService(_apiClient, config);
     _subscriberService = SubscriberService(_apiClient, _deviceService);
+    _subscriberService.onSubscriberDetached = () {
+      // The server moved this device to another subscriber (for example
+      // after an erase). Mirror the cleared session and tell the app.
+      _currentSubscriber = null;
+      _subscriberLoggedOutController.add(null);
+    };
     _tagService = TagService(_apiClient, _subscriberService);
     _workflowService = WorkflowService(_apiClient);
 
@@ -168,10 +174,15 @@ class PushFireSDKImpl with WidgetsBindingObserver {
                     user.userMetadata?['full_name'] == ''
                 ? null
                 : user.userMetadata?['full_name'];
-            loginSubscriber(
-                externalId: user.id, email: email, phone: phone, name: name);
+            await runGuardedAuthAction(
+                'Auto-login',
+                () => loginSubscriber(
+                    externalId: user.id,
+                    email: email,
+                    phone: phone,
+                    name: name));
           } else if (event == sp.AuthChangeEvent.signedOut) {
-            logoutSubscriber();
+            await runGuardedAuthAction('Auto-logout', logoutSubscriber);
           }
         });
         break;
@@ -198,11 +209,16 @@ class PushFireSDKImpl with WidgetsBindingObserver {
             final phone = user.phoneNumber == null || user.phoneNumber == ''
                 ? null
                 : user.phoneNumber;
-            loginSubscriber(
-                externalId: user.uid, email: email, name: name, phone: phone);
+            await runGuardedAuthAction(
+                'Auto-login',
+                () => loginSubscriber(
+                    externalId: user.uid,
+                    email: email,
+                    name: name,
+                    phone: phone));
           } else {
             PushFireLogger.info('User signed out');
-            logoutSubscriber();
+            await runGuardedAuthAction('Auto-logout', logoutSubscriber);
           }
         });
         break;
@@ -211,6 +227,19 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     }
 
     PushFireLogger.info('SDK services initialized');
+  }
+
+  /// Runs an automatic login or logout from an auth listener and logs any
+  /// error. The listeners have no caller to receive an error, so an escaped
+  /// error would be an uncaught async error in the host app.
+  @visibleForTesting
+  static Future<void> runGuardedAuthAction(
+      String label, Future<Object?> Function() action) async {
+    try {
+      await action();
+    } catch (e) {
+      PushFireLogger.warning('$label failed', e);
+    }
   }
 
   /// Auto-register device on initialization
@@ -326,6 +355,14 @@ class PushFireSDKImpl with WidgetsBindingObserver {
         _currentDevice = updatedDevice;
         _deviceRegisteredController.add(updatedDevice);
         PushFireLogger.info('Device updated after permission status change');
+      } else if (await _deviceService.getDeviceId() != null &&
+          await _deviceService.isRegistrationDue()) {
+        // An app can stay alive for days. Run the daily re-register on
+        // resume too, not only at start and on token refresh.
+        PushFireLogger.info('Daily device re-registration is due on resume');
+        final device = await _deviceService.registerDevice();
+        _currentDevice = device;
+        _deviceRegisteredController.add(device);
       }
     } catch (e) {
       PushFireLogger.warning(
