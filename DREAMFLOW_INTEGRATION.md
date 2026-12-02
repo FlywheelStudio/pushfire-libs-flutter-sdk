@@ -90,7 +90,7 @@ Copy and use this prompt when building your app with Dreamflow:
 I want to add push notification functionality to my app using PushFire SDK.
 
 Please integrate PushFire SDK with these requirements:
-- Package: pushfire_sdk (version ^0.1.3)
+- Package: pushfire_sdk (version ^0.4.0)
 - Initialize the SDK in main.dart with my API key
 - Set authProvider to AuthProvider.firebase (the SDK internally handles subscriber syncing)
 - Set enableLogging to true for debugging
