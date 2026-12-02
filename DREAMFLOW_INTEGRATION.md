@@ -118,7 +118,7 @@ If your app uses Supabase instead of Firebase:
 ```
 Add PushFire push notifications with Supabase authentication:
 
-- Package: pushfire_sdk: ^0.1.3
+- Package: pushfire_sdk: ^0.4.0
 - Set authProvider to AuthProvider.supabase (the SDK internally handles subscriber syncing)
 - Initialize after Supabase.initialize()
 
@@ -151,7 +151,7 @@ After Dreamflow generates the code, verify these key elements:
 
 ```yaml
 dependencies:
-  pushfire_sdk: ^0.1.3
+  pushfire_sdk: ^0.4.0
   firebase_core: ^3.14.0
   firebase_messaging: ^15.1.0
 ```
@@ -212,7 +212,7 @@ If you've already generated your app with Dreamflow and want to add PushFire aft
 
 ```yaml
 dependencies:
-  pushfire_sdk: ^0.1.3
+  pushfire_sdk: ^0.4.0
 ```
 
 #### Run dependency installation
