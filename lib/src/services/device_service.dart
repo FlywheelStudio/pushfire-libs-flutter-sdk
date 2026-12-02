@@ -229,7 +229,8 @@ class DeviceService {
     if (millis == null) return true;
     final last = DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true);
     final now = _clock().toUtc();
-    if (last.isAfter(now)) return true;
+    // A time more than a minute ahead means the clock moved back: re-register.
+    if (last.difference(now) > const Duration(minutes: 1)) return true;
     return now.difference(last) >= reRegisterInterval;
   }
 
