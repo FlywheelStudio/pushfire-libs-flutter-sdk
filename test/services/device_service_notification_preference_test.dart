@@ -19,15 +19,15 @@ class FakeApiClient extends PushFireApiClient {
       : super(const PushFireConfig(apiKey: 'test', baseUrl: 'http://test/'));
 
   @override
-  Future<Map<String, dynamic>> post(
-      String endpoint, Map<String, dynamic> data) async {
+  Future<Map<String, dynamic>> post(String endpoint, Map<String, dynamic> data,
+      {String? identityHash}) async {
     postCalls.add({'endpoint': endpoint, 'data': data});
     return postResponse;
   }
 
   @override
-  Future<Map<String, dynamic>> patch(
-      String endpoint, Map<String, dynamic> data) async {
+  Future<Map<String, dynamic>> patch(String endpoint, Map<String, dynamic> data,
+      {String? identityHash}) async {
     if (shouldThrowOnPatch) {
       throw const PushFireApiException('Network error', statusCode: 500);
     }

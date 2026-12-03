@@ -16,35 +16,65 @@ class PushFireApiClient {
     _httpClient = httpClient ?? http.Client();
   }
 
-  /// Get common headers for API requests
-  Map<String, String> get _headers => {
+  /// HTTP header that carries the identity hash (decision 047).
+  static const String identityHashHeader = 'X-PushFire-Identity-Hash';
+
+  /// Endpoints that name a subscriber and accept [identityHashHeader].
+  ///
+  /// `register-device` and `update-device` name no subscriber, so the header
+  /// is never sent on them, even when a caller passes a hash.
+  static const Set<String> identityEndpoints = {
+    'login-subscriber',
+    'logout-subscriber',
+    'update-subscriber',
+    'add-subscriber-tag',
+    'update-subscriber-tag',
+    'remove-subscriber-tag',
+  };
+
+  /// Headers for one request. [identityHash] is attached only on
+  /// [identityEndpoints].
+  Map<String, String> _headers(String endpoint, String? identityHash) => {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
         'Authorization': 'Bearer ${_config.apiKey}',
+        if (identityHash != null &&
+            identityHash.isNotEmpty &&
+            identityEndpoints.contains(endpoint))
+          identityHashHeader: identityHash,
       };
 
   /// Make a POST request
+  ///
+  /// [identityHash] becomes the [identityHashHeader] on [identityEndpoints].
   Future<Map<String, dynamic>> post(
     String endpoint,
-    Map<String, dynamic> data,
-  ) async {
-    return _makeRequest('POST', endpoint, data);
+    Map<String, dynamic> data, {
+    String? identityHash,
+  }) async {
+    return _makeRequest('POST', endpoint, data, identityHash);
   }
 
   /// Make a PATCH request
+  ///
+  /// [identityHash] becomes the [identityHashHeader] on [identityEndpoints].
   Future<Map<String, dynamic>> patch(
     String endpoint,
-    Map<String, dynamic> data,
-  ) async {
-    return _makeRequest('PATCH', endpoint, data);
+    Map<String, dynamic> data, {
+    String? identityHash,
+  }) async {
+    return _makeRequest('PATCH', endpoint, data, identityHash);
   }
 
   /// Make a DELETE request
+  ///
+  /// [identityHash] becomes the [identityHashHeader] on [identityEndpoints].
   Future<Map<String, dynamic>> delete(
     String endpoint,
-    Map<String, dynamic> data,
-  ) async {
-    return _makeRequest('DELETE', endpoint, data);
+    Map<String, dynamic> data, {
+    String? identityHash,
+  }) async {
+    return _makeRequest('DELETE', endpoint, data, identityHash);
   }
 
   /// Make an HTTP request
@@ -52,10 +82,14 @@ class PushFireApiClient {
     String method,
     String endpoint,
     Map<String, dynamic> data,
+    String? identityHash,
   ) async {
     final url = Uri.parse('${_config.baseUrl}$endpoint');
     final body = json.encode(data);
+    final headers = _headers(endpoint, identityHash);
 
+    // Field names only: bodies carry the FCM token, email, phone and tag
+    // values. The identity hash header is never logged.
     PushFireLogger.logApiRequest(method, url.toString(), data);
 
     try {
@@ -64,17 +98,17 @@ class PushFireApiClient {
       switch (method) {
         case 'POST':
           response = await _httpClient
-              .post(url, headers: _headers, body: body)
+              .post(url, headers: headers, body: body)
               .timeout(Duration(seconds: _config.timeoutSeconds));
           break;
         case 'PATCH':
           response = await _httpClient
-              .patch(url, headers: _headers, body: body)
+              .patch(url, headers: headers, body: body)
               .timeout(Duration(seconds: _config.timeoutSeconds));
           break;
         case 'DELETE':
           response = await _httpClient
-              .delete(url, headers: _headers, body: body)
+              .delete(url, headers: headers, body: body)
               .timeout(Duration(seconds: _config.timeoutSeconds));
           break;
         default:
@@ -138,7 +172,8 @@ class PushFireApiClient {
         final decoded = json.decode(body) as Map<String, dynamic>;
         return decoded;
       } catch (e) {
-        PushFireLogger.warning('Failed to decode response body: $body', e);
+        PushFireLogger.warning(
+            'Failed to decode response body (${body.length} characters)', e);
         return {'success': true, 'raw_response': body};
       }
     }
@@ -169,6 +204,16 @@ class PushFireApiClient {
 
     PushFireLogger.logApiError(
         method, endpoint, statusCode, errorCode, errorMessage);
+
+    // Terminal: the caller must get a new hash from its server. Typed so the
+    // app can catch it, and so no retry or device recovery runs on it.
+    if (PushFireIdentityVerificationException.matches(statusCode, errorCode)) {
+      throw PushFireIdentityVerificationException.fromCode(
+        errorCode!,
+        errorMessage,
+        responseBody: body,
+      );
+    }
 
     throw PushFireApiException(
       errorMessage,

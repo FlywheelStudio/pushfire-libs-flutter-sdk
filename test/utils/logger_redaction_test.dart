@@ -195,6 +195,24 @@ void main() {
       expect(logged.contains('ada@example.com'), isFalse);
       expect(logged.contains('+15551234567'), isFalse);
       expect(logged.contains('login-subscriber'), isTrue);
+      // Field names only: no value at all, not even the external ID, which
+      // is often an email.
+      expect(logged.contains('user-42'), isFalse);
+      expect(logged.contains('<redacted>'), isFalse);
+      expect(logged, contains('data.externalId, data.email, data.phone'));
+    });
+
+    test('logApiRequest writes no part of the FCM token', () async {
+      PushFireLogger.logApiRequest('POST', 'http://test/register-device', {
+        'data': {'fcmToken': _fcmToken, 'os': 'ios'},
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      final logged = records.join('\n');
+      // The 0.3.2 mask kept the first and last ten characters. Now none.
+      expect(logged.contains(_fcmToken.substring(0, 10)), isFalse);
+      expect(logged.contains('ios'), isFalse);
+      expect(logged, contains('data.fcmToken, data.os'));
     });
 
     test('logApiResponse never writes a token echoed by the server', () async {
@@ -202,7 +220,52 @@ void main() {
           '{"id":"dev-1","fcmToken":"$_fcmToken"}');
       await Future<void>.delayed(Duration.zero);
 
-      expect(records.join('\n').contains(_fcmToken), isFalse);
+      final logged = records.join('\n');
+      expect(logged.contains(_fcmToken), isFalse);
+      expect(logged.contains(_fcmToken.substring(0, 10)), isFalse);
+      expect(logged, contains('fields: id, fcmToken'));
+    });
+
+    test('logApiResponse writes only the length of a non-JSON body', () async {
+      PushFireLogger.logApiResponse(
+          'POST', 'http://test/x', 502, '<html>Bad gateway</html>');
+      await Future<void>.delayed(Duration.zero);
+
+      final logged = records.join('\n');
+      expect(logged.contains('Bad gateway'), isFalse);
+      expect(logged, contains('24 characters'));
+    });
+  });
+
+  group('PushFireLogger.fieldNames', () {
+    test('lists nested names as dotted paths', () {
+      expect(
+        PushFireLogger.fieldNames({
+          'data': {
+            'deviceId': 'd',
+            'metadata': {'plan': 'pro'},
+          },
+        }),
+        ['data.deviceId', 'data.metadata.plan'],
+      );
+    });
+
+    test('lists each name of a list of maps once', () {
+      expect(
+        PushFireLogger.fieldNames({
+          'ids': ['a', 'b'],
+          'tags': [
+            {'id': 1, 'value': 'x'},
+            {'id': 2, 'value': 'y'},
+          ],
+        }),
+        ['ids[]', 'tags[].id', 'tags[].value'],
+      );
+    });
+
+    test('keeps an empty map or null value as a name', () {
+      expect(PushFireLogger.fieldNames({'a': <String, dynamic>{}, 'b': null}),
+          ['a', 'b']);
     });
   });
 }

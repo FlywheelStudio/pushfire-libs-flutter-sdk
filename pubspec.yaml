@@ -23,11 +23,13 @@ dependencies:
   supabase: ^2.7.0
   supabase_flutter: ^2.9.0
   permission_handler: '>=11.3.1 <13.0.0'
+  flutter_secure_storage: '>=9.2.4 <12.0.0'
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^3.0.0
+  crypto: ^3.0.3
 
 # This section should be outside of `dev_dependencies`
 example:

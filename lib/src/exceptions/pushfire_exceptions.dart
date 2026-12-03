@@ -71,6 +71,71 @@ class PushFireApiException extends PushFireException {
   }
 }
 
+/// The API refused a call because the identity hash was missing or wrong.
+///
+/// Thrown for HTTP 401 with code `identity_verification_required` (see
+/// [PushFireIdentityVerificationRequiredException]) or
+/// `identity_verification_failed` (see
+/// [PushFireIdentityVerificationFailedException]).
+///
+/// Both are terminal. The SDK does not retry the call and does not start a
+/// device recovery. Get a new hash from your server, then call
+/// `loginSubscriber(identityHash: ...)` or `setIdentityHash(...)`.
+///
+/// See https://www.pushfire.app/docs/guides/identity-verification
+class PushFireIdentityVerificationException extends PushFireApiException {
+  /// Error code for a call that needs a hash and sent none.
+  static const String requiredCode = 'identity_verification_required';
+
+  /// Error code for a hash that matches neither the current nor the previous
+  /// identity secret.
+  static const String failedCode = 'identity_verification_failed';
+
+  const PushFireIdentityVerificationException(
+    super.message, {
+    required String super.code,
+    super.statusCode = 401,
+    super.responseBody,
+  });
+
+  /// True for the two identity verification codes on an HTTP 401.
+  static bool matches(int statusCode, String? code) =>
+      statusCode == 401 && (code == requiredCode || code == failedCode);
+
+  /// Build the typed exception for [code]. Call only when [matches] is true.
+  factory PushFireIdentityVerificationException.fromCode(
+    String code,
+    String message, {
+    String? responseBody,
+  }) {
+    return code == requiredCode
+        ? PushFireIdentityVerificationRequiredException(message,
+            responseBody: responseBody)
+        : PushFireIdentityVerificationFailedException(message,
+            responseBody: responseBody);
+  }
+}
+
+/// HTTP 401 `identity_verification_required`: identity verification is on for
+/// the project and the call sent no `X-PushFire-Identity-Hash` header, or the
+/// project has no identity secret yet.
+class PushFireIdentityVerificationRequiredException
+    extends PushFireIdentityVerificationException {
+  const PushFireIdentityVerificationRequiredException(super.message,
+      {super.responseBody})
+      : super(code: PushFireIdentityVerificationException.requiredCode);
+}
+
+/// HTTP 401 `identity_verification_failed`: the identity hash does not match
+/// the subscriber's external ID. The hash is wrong, belongs to another user,
+/// or was made with a secret that is no longer valid.
+class PushFireIdentityVerificationFailedException
+    extends PushFireIdentityVerificationException {
+  const PushFireIdentityVerificationFailedException(super.message,
+      {super.responseBody})
+      : super(code: PushFireIdentityVerificationException.failedCode);
+}
+
 /// Exception thrown when SDK is not initialized
 class PushFireNotInitializedException extends PushFireException {
   const PushFireNotInitializedException()
