@@ -91,16 +91,16 @@ I want to add push notification functionality to my app using PushFire SDK.
 
 Please integrate PushFire SDK with these requirements:
 - Package: pushfire_sdk (version ^0.4.0)
-- Initialize the SDK in main.dart with my API key
+- Initialize the SDK in main.dart with my PushFire public API key (it starts with pf_pk_)
 - Set authProvider to AuthProvider.firebase (the SDK internally handles subscriber syncing)
 - Set enableLogging to true for debugging
 
-My PushFire API key is: YOUR_API_KEY_HERE
+My PushFire public API key is: pf_pk_YOUR_PUBLIC_KEY
 
 Follow these initialization steps:
 1. Import 'package:pushfire_sdk/pushfire_sdk.dart'
 2. Call PushFireSDK.initialize() in main() after WidgetsFlutterBinding.ensureInitialized()
-3. Configure with PushFireConfig(apiKey: 'key', authProvider: AuthProvider.firebase, enableLogging: true)
+3. Configure with PushFireConfig(apiKey: 'pf_pk_...', authProvider: AuthProvider.firebase, enableLogging: true)
 
 iOS Configuration (in ios/Runner.xcodeproj/project.pbxproj):
 - Add Push Notifications capability
@@ -109,6 +109,11 @@ iOS Configuration (in ios/Runner.xcodeproj/project.pbxproj):
 IMPORTANT:
 - Do NOT create custom Firebase Auth listeners - the SDK handles this automatically
 - Do NOT manually request notification permissions - the SDK handles this automatically during initialization
+- Never put a PushFire secret key (pf_sk_...) or the identity secret (pfid_...) in the app
+- Identity verification: after a user signs in with Firebase Auth, get the user's PushFire identity
+  hash from the PushFire Firebase extension, then call
+  PushFireSDK.instance.loginSubscriber(externalId: user.uid, identityHash: hash).
+  The SDK stores the hash and clears it on logout.
 ```
 
 #### 🔐 Supabase Auth Integration Prompt
@@ -121,13 +126,16 @@ Add PushFire push notifications with Supabase authentication:
 - Package: pushfire_sdk: ^0.4.0
 - Set authProvider to AuthProvider.supabase (the SDK internally handles subscriber syncing)
 - Initialize after Supabase.initialize()
+- Identity verification: after sign-in, call a Supabase Edge Function that returns the user's
+  PushFire identity hash (HMAC-SHA256 of the user id with the identity secret, computed on the
+  server), then call PushFireSDK.instance.loginSubscriber(externalId: user.id, identityHash: hash)
 
 Example initialization:
 ```dart
 await Supabase.initialize(url: 'YOUR_URL', anonKey: 'YOUR_KEY');
 await PushFireSDK.initialize(
   PushFireConfig(
-    apiKey: 'YOUR_PUSHFIRE_KEY',
+    apiKey: 'pf_pk_your_public_key',
     authProvider: AuthProvider.supabase,
     enableLogging: true,
   ),
@@ -172,7 +180,7 @@ void main() async {
   // PushFire initialization
   await PushFireSDK.initialize(
     PushFireConfig(
-      apiKey: 'your-api-key',
+      apiKey: 'pf_pk_your_public_key',
       authProvider: AuthProvider.firebase, // or AuthProvider.supabase
       enableLogging: true,
     ),
@@ -252,7 +260,7 @@ void main() async {
   // Initialize PushFire SDK
   await PushFireSDK.initialize(
     PushFireConfig(
-      apiKey: 'your-api-key-here',
+      apiKey: 'pf_pk_your_public_key',
       authProvider: AuthProvider.firebase,
       enableLogging: true,
     ),
@@ -281,7 +289,7 @@ By default, the SDK **automatically requests notification permissions** during i
 
 ```dart
 PushFireConfig(
-  apiKey: 'your-key',
+  apiKey: 'pf_pk_your_public_key',
   requestNotificationPermission: true, // Default - auto-requests permissions
 )
 ```
@@ -294,7 +302,7 @@ If you want to control when permissions are requested (for better UX), disable a
 // Initialize without auto-requesting
 await PushFireSDK.initialize(
   PushFireConfig(
-    apiKey: 'your-key',
+    apiKey: 'pf_pk_your_public_key',
     requestNotificationPermission: false, // Disable auto-request
   ),
 );
@@ -351,7 +359,8 @@ Log into your PushFire dashboard and confirm:
 - **`PushFireNotInitializedException`** — Ensure `PushFireSDK.initialize()` is called before any other SDK methods
 - **Device not registering** — Check Firebase setup and FCM configuration
 - **Subscriber not auto-syncing** — Verify `authProvider` matches your auth system (Firebase/Supabase)
-- **API errors** — Confirm your API key is valid and account is active
+- **API errors** — Confirm your API key is the public key (`pf_pk_…`) and your account is active. Never use a secret key (`pf_sk_…`) in an app
+- **`identity_verification_required` / `identity_verification_failed`** — Your project requires identity verification. Pass a hash from your server (or the PushFire Firebase extension) to `loginSubscriber(identityHash: ...)`. See https://www.pushfire.app/docs/guides/identity-verification
 
 ### Debug Mode
 
@@ -359,7 +368,7 @@ Enable logging for detailed diagnostics:
 
 ```dart
 PushFireConfig(
-  apiKey: 'your-key',
+  apiKey: 'pf_pk_your_public_key',
   enableLogging: true, // Enable this!
 )
 ```
@@ -372,7 +381,7 @@ PushFireConfig(
 
 ```dart
 // Initialize SDK
-await PushFireSDK.initialize(PushFireConfig(apiKey: 'key'));
+await PushFireSDK.initialize(PushFireConfig(apiKey: 'pf_pk_your_public_key'));
 
 // Check subscriber status
 bool isLoggedIn = await PushFireSDK.instance.isSubscriberLoggedIn();

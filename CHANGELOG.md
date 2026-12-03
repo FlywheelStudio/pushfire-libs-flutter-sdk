@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Identity verification.** `loginSubscriber` takes an optional `identityHash`: the HMAC-SHA256 of the external ID that your server computes with the project's identity secret. The SDK stores it in secure storage (iOS Keychain, Android Keystore, through `flutter_secure_storage`) together with its external ID, and sends it in the `X-PushFire-Identity-Hash` header on `login-subscriber`, `logout-subscriber`, `update-subscriber`, `add-subscriber-tag`, `update-subscriber-tag` and `remove-subscriber-tag`. It never sends a hash stored for a different external ID, and it clears the hash on logout, on `reset()`, and when the server moves the device to another subscriber. New projects require the hash; existing projects require it from 2027-12-03. The SDK never computes the hash. See https://www.pushfire.app/docs/guides/identity-verification
+- `setIdentityHash(String hash)` replaces the hash of the logged-in subscriber, for example after you rotate the identity secret.
+- `PushFireIdentityVerificationException`, with `PushFireIdentityVerificationRequiredException` (`401 identity_verification_required`) and `PushFireIdentityVerificationFailedException` (`401 identity_verification_failed`). Both extend `PushFireApiException`. The SDK does not retry them, a tag batch (`addTags`, `updateTags`, `removeTags`) stops at the first one, and a device recovery does not start its backoff on them.
+- New dependency: `flutter_secure_storage` (`>=9.2.4 <12.0.0`).
+
+### Deprecated
+- `createWorkflowExecution`, `createImmediateWorkflowForSubscribers`, `createImmediateWorkflowForSegments`, `createScheduledWorkflowForSubscribers` and `createScheduledWorkflowForSegments`. Starting a workflow needs the secret key (`pf_sk_`), which must never ship in an app; a public key gets `403 public_ceiling`. Call `create-workflow-execution` from your server. These methods will be removed in the next major version.
+
+### Changed
+- **Debug logging writes field names only.** With `enableLogging: true`, API requests and responses were logged with redacted values (a masked FCM token, `<redacted>` for PII, plain external IDs). They are now logged as field names only, such as `data.externalId, data.email`. A response body that is not JSON is logged as its length. The identity hash header is never logged.
+- The README says that `apiKey` must be the public key (`pf_pk_…`) and never a secret key (`pf_sk_…`).
+
 ## [0.4.0]
 
 ### Added
