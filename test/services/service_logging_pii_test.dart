@@ -18,13 +18,13 @@ class FakeApiClient extends PushFireApiClient {
       : super(const PushFireConfig(apiKey: 'k', baseUrl: 'http://test/'));
 
   @override
-  Future<Map<String, dynamic>> post(
-          String endpoint, Map<String, dynamic> data) async =>
+  Future<Map<String, dynamic>> post(String endpoint, Map<String, dynamic> data,
+          {String? identityHash}) async =>
       {'id': 'sub-1'};
 
   @override
-  Future<Map<String, dynamic>> patch(
-          String endpoint, Map<String, dynamic> data) async =>
+  Future<Map<String, dynamic>> patch(String endpoint, Map<String, dynamic> data,
+          {String? identityHash}) async =>
       {'success': true};
 }
 

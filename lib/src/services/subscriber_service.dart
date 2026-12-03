@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api/pushfire_api_client.dart';
 import '../exceptions/pushfire_exceptions.dart';
 import '../models/subscriber.dart';
+import '../storage/identity_hash_store.dart';
 import '../utils/logger.dart';
 import 'device_service.dart';
 
@@ -11,6 +12,7 @@ import 'device_service.dart';
 class SubscriberService {
   final PushFireApiClient _apiClient;
   final DeviceService _deviceService;
+  final IdentityHashStore _identityHashStore;
   static const String _subscriberIdKey = 'pushfire_subscriber_id';
   static const String _subscriberDataKey = 'pushfire_subscriber_data';
 
@@ -18,7 +20,11 @@ class SubscriberService {
   /// subscriber, after the cached subscriber was cleared.
   void Function()? onSubscriberDetached;
 
-  SubscriberService(this._apiClient, this._deviceService) {
+  SubscriberService(
+    this._apiClient,
+    this._deviceService, {
+    IdentityHashStore? identityHashStore,
+  }) : _identityHashStore = identityHashStore ?? IdentityHashStore() {
     _deviceService.onRegisteredSubscriber = _handleRegisteredSubscriber;
   }
 
@@ -39,6 +45,10 @@ class SubscriberService {
   }
 
   /// Login or register a subscriber
+  ///
+  /// [identityHash] is the HMAC-SHA256 of [externalId] that the app's server
+  /// computed with the project's identity secret. When it is null, the SDK
+  /// sends the hash stored for this same [externalId], if any.
   Future<Subscriber> loginSubscriber({
     required String externalId,
     String? name,
@@ -46,6 +56,7 @@ class SubscriberService {
     String? phone,
     Map<String, dynamic>? metadata,
     String? timezone,
+    String? identityHash,
   }) async {
     try {
       PushFireLogger.info('Starting subscriber login: $externalId');
@@ -73,12 +84,16 @@ class SubscriberService {
             },
           };
 
-      PushFireLogger.info(
-          'Logging in subscriber with data: ${PushFireLogger.redact(body(deviceId))}');
+      PushFireLogger.info('Logging in subscriber with fields: '
+          '${PushFireLogger.fieldNames(body(deviceId)).join(', ')}');
+
+      // A hash stored for another external ID is never sent: it would fail.
+      final hash = identityHash ?? await _identityHashStore.hashFor(externalId);
 
       Map<String, dynamic> response;
       try {
-        response = await _apiClient.post('login-subscriber', body(deviceId));
+        response = await _apiClient.post('login-subscriber', body(deviceId),
+            identityHash: hash);
       } on PushFireApiException catch (e) {
         if (!e.isDeviceNotFound) rethrow;
         // The server deleted the device (an erase, a dead-token purge or
@@ -87,7 +102,8 @@ class SubscriberService {
             'Device $deviceId not found on the server - re-registering');
         response = await _deviceService.recoverAndRetry(e, (recovered) {
           deviceId = recovered.id!;
-          return _apiClient.post('login-subscriber', body(deviceId));
+          return _apiClient.post('login-subscriber', body(deviceId),
+              identityHash: hash);
         });
       }
 
@@ -122,6 +138,12 @@ class SubscriberService {
 
       // Store subscriber data
       await storeSubscriberData(subscriber);
+      if (hash != null) {
+        await _identityHashStore.save(externalId, hash);
+      } else {
+        // Drop a hash left by another user.
+        await _identityHashStore.clearUnlessFor(externalId);
+      }
 
       PushFireLogger.info('Subscriber login completed: $subscriberId');
       return subscriber;
@@ -163,7 +185,8 @@ class SubscriberService {
       };
 
       // Make API call
-      await _apiClient.patch('update-subscriber', updateData);
+      await _apiClient.patch('update-subscriber', updateData,
+          identityHash: await _identityHashStore.hashFor(externalId));
 
       PushFireLogger.info('Subscriber updated successfully');
     } on PushFireException {
@@ -192,16 +215,20 @@ class SubscriberService {
         return;
       }
 
+      // Read the hash before any branch below clears local data.
+      final hash = await _identityHashStore.hashFor(subscriber!.externalId);
+
       // Make API call
       final logoutData = {
         'data': {
           'deviceId': deviceId,
-          'subscriberId': subscriber!.id!,
+          'subscriberId': subscriber.id!,
         },
       };
 
       try {
-        await _apiClient.post('logout-subscriber', logoutData);
+        await _apiClient.post('logout-subscriber', logoutData,
+            identityHash: hash);
       } on PushFireApiException catch (e) {
         if (e.isSubscriberDeviceNotFound) {
           // The device no longer belongs to this subscriber (for example
@@ -286,12 +313,39 @@ class SubscriberService {
     await prefs.setString(_subscriberDataKey, json.encode(subscriber.toJson()));
   }
 
-  /// Clear subscriber data from local storage
+  /// Clear subscriber data from local storage, including the identity hash
   Future<void> clearSubscriberData() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_subscriberIdKey);
     await prefs.remove(_subscriberDataKey);
+    await _identityHashStore.clear();
     PushFireLogger.info('Subscriber data cleared');
+  }
+
+  /// The identity hash stored for the logged-in subscriber, or null.
+  Future<String?> currentIdentityHash() async {
+    final subscriber = await getCurrentSubscriber();
+    return _identityHashStore.hashFor(subscriber?.externalId);
+  }
+
+  /// Replace the identity hash of the logged-in subscriber, for example after
+  /// the project's identity secret was rotated. The SDK sends it on the next
+  /// subscriber and tag calls.
+  ///
+  /// Throws [PushFireSubscriberException] when no subscriber is logged in:
+  /// pass the hash to [loginSubscriber] instead.
+  Future<void> setIdentityHash(String hash) async {
+    if (hash.isEmpty) {
+      throw ArgumentError.value(hash, 'hash', 'must not be empty');
+    }
+    final subscriber = await getCurrentSubscriber();
+    if (subscriber == null) {
+      throw const PushFireSubscriberException(
+        'No subscriber logged in. Pass identityHash to loginSubscriber().',
+      );
+    }
+    await _identityHashStore.save(subscriber.externalId, hash);
+    PushFireLogger.info('Identity hash updated');
   }
 
   /// Get stored subscriber ID

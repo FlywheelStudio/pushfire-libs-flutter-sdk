@@ -378,6 +378,7 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     String? phone,
     Map<String, dynamic>? metadata,
     String? timezone,
+    String? identityHash,
   }) async {
     _ensureInitialized();
 
@@ -388,6 +389,7 @@ class PushFireSDKImpl with WidgetsBindingObserver {
       phone: phone,
       metadata: metadata,
       timezone: timezone,
+      identityHash: identityHash,
     );
 
     _subscriberLoggedInController.add(_currentSubscriber!);
@@ -451,6 +453,11 @@ class PushFireSDKImpl with WidgetsBindingObserver {
   }
 
   /// Add tag to current subscriber
+  Future<void> setIdentityHash(String hash) async {
+    _ensureInitialized();
+    await _subscriberService.setIdentityHash(hash);
+  }
+
   Future<SubscriberTag> addTag(String tagId, String value) async {
     _ensureInitialized();
     return await _tagService.addTag(tagId, value);

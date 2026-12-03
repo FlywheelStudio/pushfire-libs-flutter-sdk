@@ -46,7 +46,8 @@ Do NOT manually implement these - the SDK handles them internally:
 1. **Auth State Listeners**: When `authProvider` is set, the SDK automatically syncs subscriber state with Firebase/Supabase auth events
 2. **Notification Permissions**: The SDK automatically requests notification permissions during initialization (controlled by `requestNotificationPermission` config)
 3. **FCM Token Management**: The SDK handles token refresh and device registration automatically
-4. **Device Recovery**: The SDK re-registers the device at least once every 24 hours, and re-registers and retries once when the server answers 404 `device_not_found`. If the device moved to another subscriber on the server (for example after an erase), the SDK clears the cached subscriber and emits `onSubscriberLoggedOut`; call `loginSubscriber()` again if needed
+4. **Identity hash storage**: Pass `identityHash` to `loginSubscriber`. The SDK stores it in secure storage, sends it as the `X-PushFire-Identity-Hash` header on subscriber and tag calls, and clears it on logout. Do NOT store or send it yourself
+5. **Device Recovery**: The SDK re-registers the device at least once every 24 hours, and re-registers and retries once when the server answers 404 `device_not_found`. If the device moved to another subscriber on the server (for example after an erase), the SDK clears the cached subscriber and emits `onSubscriberLoggedOut`; call `loginSubscriber()` again if needed
 
 ## Initialization
 
@@ -60,7 +61,7 @@ void main() async {
   
   await PushFireSDK.initialize(
     PushFireConfig(
-      apiKey: 'your-api-key',
+      apiKey: 'pf_pk_your_public_key', // public key only, never pf_sk_
       enableLogging: true,
     ),
   );
@@ -84,7 +85,7 @@ void main() async {
   
   await PushFireSDK.initialize(
     PushFireConfig(
-      apiKey: 'your-api-key',
+      apiKey: 'pf_pk_your_public_key', // public key only, never pf_sk_
       authProvider: AuthProvider.firebase,
       enableLogging: true,
     ),
@@ -110,7 +111,7 @@ void main() async {
   
   await PushFireSDK.initialize(
     PushFireConfig(
-      apiKey: 'your-api-key',
+      apiKey: 'pf_pk_your_public_key', // public key only, never pf_sk_
       authProvider: AuthProvider.supabase,
       enableLogging: true,
     ),
@@ -124,7 +125,7 @@ void main() async {
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `apiKey` | String | Yes | - | Your PushFire API key |
+| `apiKey` | String | Yes | - | The project's public key (`pf_pk_...`). Never a secret key (`pf_sk_...`): anyone can extract a key from an app |
 | `baseUrl` | String | No | Production URL | API endpoint |
 | `enableLogging` | bool | No | false | Debug logging |
 | `timeoutSeconds` | int | No | 30 | Request timeout |
@@ -146,13 +147,18 @@ enum AuthProvider {
 ### Subscriber Management
 
 ```dart
-// Login subscriber (automatic with authProvider)
+// Login subscriber (automatic with authProvider, but the automatic login
+// sends no identity hash: with identity verification on, call it yourself)
 await PushFireSDK.instance.loginSubscriber(
   externalId: 'user-id',
   name: 'John Doe',
   email: 'john@example.com',
   phone: '+1234567890',
+  identityHash: hashFromYourServer, // required for new projects
 );
+
+// After the identity secret is rotated, pass the new hash
+await PushFireSDK.instance.setIdentityHash(newHashFromYourServer);
 
 // Update subscriber
 await PushFireSDK.instance.updateSubscriber(
@@ -214,22 +220,24 @@ String? deviceId = await PushFireSDK.instance.getDeviceId();
 String? subscriberId = await PushFireSDK.instance.getSubscriberId();
 ```
 
-### Workflow Execution
+### Identity Verification
 
-```dart
-// Execute workflow for subscribers
-await PushFireSDK.instance.createImmediateWorkflowForSubscribers(
-  workflowId: 'welcome-series',
-  subscriberIds: ['sub1', 'sub2'],
-);
+New projects require an identity hash on `loginSubscriber`. Existing projects require it from
+2027-12-03. The hash is HMAC-SHA256 of the external ID (as a string) with the project's identity
+secret (`pfid_...`), as 64 lowercase hex characters.
 
-// Schedule workflow
-await PushFireSDK.instance.createScheduledWorkflowForSegments(
-  workflowId: 'weekly-digest',
-  segmentIds: ['premium-users'],
-  scheduledFor: DateTime.now().add(Duration(hours: 2)),
-);
-```
+- Compute the hash on the app's server, never in the app. The identity secret must not ship in an app.
+- Node: `createHmac('sha256', process.env.PUSHFIRE_IDENTITY_SECRET).update(String(externalId)).digest('hex')`
+- Firebase Auth apps can get the hash from the PushFire Firebase extension instead of their own server.
+- Errors: `PushFireIdentityVerificationRequiredException` (`identity_verification_required`) and `PushFireIdentityVerificationFailedException` (`identity_verification_failed`), both HTTP 401. Not retried.
+- Guide: https://www.pushfire.app/docs/guides/identity-verification
+
+### Workflow Execution (deprecated, do not use)
+
+`createWorkflowExecution`, `createImmediateWorkflowFor...` and `createScheduledWorkflowFor...` are
+deprecated. Starting a workflow needs the secret key (`pf_sk_`), which must never ship in an app.
+Call `create-workflow-execution` from the app's server instead. Do NOT generate code that calls these
+methods from the app.
 
 ## Error Handling
 
@@ -238,6 +246,8 @@ try {
   await PushFireSDK.instance.loginSubscriber(externalId: 'user123');
 } on PushFireNotInitializedException {
   // SDK not initialized
+} on PushFireIdentityVerificationException catch (e) {
+  // Missing or wrong identity hash (HTTP 401). Get a new hash from the server.
 } on PushFireApiException catch (e) {
   // API error: e.message, e.statusCode
 } on PushFireNetworkException {
@@ -302,7 +312,7 @@ void main() async {
   
   await PushFireSDK.initialize(
     PushFireConfig(
-      apiKey: 'your-api-key',
+      apiKey: 'pf_pk_your_public_key', // public key only, never pf_sk_
       authProvider: AuthProvider.firebase,
       enableLogging: true,
       requestNotificationPermission: true,

@@ -376,6 +376,12 @@ class DeviceService {
       final result = await retry(device);
       _recoverySucceeded();
       return result;
+    } on PushFireIdentityVerificationException {
+      // The device came back; the retried call was refused for its identity
+      // hash. That is not a recovery failure, so no backoff. The caller gets
+      // the typed error and nothing retries it.
+      _recoverySucceeded();
+      rethrow;
     } catch (_) {
       _recoveryFailed();
       rethrow;
