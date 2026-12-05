@@ -27,6 +27,10 @@ class Device {
   /// Whether push notifications are enabled
   final bool pushNotificationEnabled;
 
+  /// The device's IANA time zone, for example `Europe/Madrid`. Null when the
+  /// SDK could not read it; the field is then left out of the request body.
+  final String? timezone;
+
   const Device({
     this.id,
     required this.fcmToken,
@@ -37,6 +41,7 @@ class Device {
     required this.model,
     required this.appVersion,
     required this.pushNotificationEnabled,
+    this.timezone,
   });
 
   /// Create a Device from JSON
@@ -51,6 +56,7 @@ class Device {
       model: json['model'] as String,
       appVersion: json['appVersion'] as String,
       pushNotificationEnabled: json['pushNotificationEnabled'] as bool,
+      timezone: json['timezone'] as String?,
     );
   }
 
@@ -71,6 +77,10 @@ class Device {
       json['id'] = id;
     }
 
+    if (timezone != null) {
+      json['timezone'] = timezone;
+    }
+
     return json;
   }
 
@@ -85,6 +95,7 @@ class Device {
     String? model,
     String? appVersion,
     bool? pushNotificationEnabled,
+    String? timezone,
   }) {
     return Device(
       id: id ?? this.id,
@@ -97,6 +108,7 @@ class Device {
       appVersion: appVersion ?? this.appVersion,
       pushNotificationEnabled:
           pushNotificationEnabled ?? this.pushNotificationEnabled,
+      timezone: timezone ?? this.timezone,
     );
   }
 
@@ -117,7 +129,8 @@ class Device {
         other.manufacturer == manufacturer &&
         other.model == model &&
         other.appVersion == appVersion &&
-        other.pushNotificationEnabled == pushNotificationEnabled;
+        other.pushNotificationEnabled == pushNotificationEnabled &&
+        other.timezone == timezone;
   }
 
   @override
@@ -132,6 +145,7 @@ class Device {
       model,
       appVersion,
       pushNotificationEnabled,
+      timezone,
     );
   }
 }

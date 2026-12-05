@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.0]
+
+### Added
+- **Automatic time zone on device calls.** Every `register-device` and `update-device` body carries the device's IANA time zone (for example `Europe/Madrid`) in a new `timezone` field, read with `flutter_timezone`. If the lookup fails, the SDK leaves the field out. `Device.timezone` exposes the value.
+- **Session ping on resume, at most every 30 minutes.** When the app returns to the foreground, and after `initialize()`, the SDK sends the full device body to `update-device`. Any successful `register-device` or `update-device` call resets the 30-minute timer (`pushfire_last_device_activity_at`), so a resume makes at most one device call. No ping without a registered device; a failed ping never throws.
+
+Optimal delivery uses both to learn each subscriber's best push hour. Needs a PushFire backend with Optimal delivery; an older backend ignores the new field.
+
+### Changed
+- **New dependency `flutter_timezone` (`>=4.0.0 <6.0.0`).** The minimum Dart SDK is now 3.4.0 and the minimum Flutter is 3.22.0, as `flutter_timezone` requires. Version 5.x needs Flutter 3.29 or later; on older Flutter, pub picks 4.x.
+
 ## [0.4.0]
 
 ### Added

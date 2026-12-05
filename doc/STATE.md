@@ -8,7 +8,8 @@ None.
 
 | Feature | Date | Doc |
 | --- | --- | --- |
-| Device recovery (0.4.0), PR open | 2026-12-01 | [features/device-recovery.md](features/device-recovery.md) |
+| Optimal delivery (0.5.0), PR open, release after backend PR #220 | 2026-12-05 | [features/optimal-delivery.md](features/optimal-delivery.md) |
+| Device recovery (0.4.0) | 2026-12-01 | [features/device-recovery.md](features/device-recovery.md) |
 
 ## Backlog
 

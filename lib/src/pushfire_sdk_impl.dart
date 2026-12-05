@@ -249,6 +249,9 @@ class PushFireSDKImpl with WidgetsBindingObserver {
       _currentDevice = await _deviceService.registerDevice();
       _deviceRegisteredController.add(_currentDevice!);
       PushFireLogger.info('Device auto-registration completed');
+      // A cold start does not report a resume. Ping here too; when the
+      // registration above already called the API, the throttle skips it.
+      unawaited(_deviceService.sessionPing());
     } catch (e) {
       PushFireLogger.warning('Device auto-registration failed', e);
       // Don't throw here - allow SDK to continue working
@@ -368,6 +371,10 @@ class PushFireSDKImpl with WidgetsBindingObserver {
       PushFireLogger.warning(
           'Failed to check permission status on app resume', e);
     }
+    // Optimal delivery: give the backend an activity sample. The ping is
+    // throttled to one per 30 minutes, and a register-device or update-device
+    // call above counts as one, so a resume makes at most one device call.
+    await _deviceService.sessionPing();
   }
 
   /// Login subscriber
