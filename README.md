@@ -19,7 +19,7 @@ Add this to your package's `pubspec.yaml` file:
 
 ```yaml
 dependencies:
-  pushfire_sdk: ^0.4.0
+  pushfire_sdk: ^0.5.0
 ```
 
 Then run:
@@ -630,6 +630,15 @@ The SDK keeps the device registered without app code:
 - **Logout after an erase.** If the server answers `subscriber_device_not_found`, the device is already detached from that subscriber. `logoutSubscriber()` clears the local session and does not throw.
 
 `PushFireApiException.code` holds the server's stable error code (for example `device_not_found`). The SDK reads `errors[].code` and `errors[].message`, and falls back to the top-level `message` and `error` fields of older backends.
+
+## Optimal delivery
+
+Optimal delivery sends a push at the hour each subscriber is most likely to open the app. The SDK supplies the data automatically. You write no code.
+
+- **Time zone.** Every `register-device` and `update-device` call carries the device's IANA time zone (for example `Europe/Madrid`) in the `timezone` field. The SDK reads it from the platform with [`flutter_timezone`](https://pub.dev/packages/flutter_timezone). If the lookup fails, the SDK leaves the field out.
+- **Session ping.** When the app returns to the foreground, and after `initialize()`, the SDK sends the full device body to `update-device` at most once every 30 minutes. Any other successful `register-device` or `update-device` call counts as the ping, so a resume makes at most one device call. The SDK skips the ping when no device is registered. A failed ping is logged and never throws.
+
+PushFire records one activity sample per subscriber per UTC hour from these calls and learns each subscriber's best push hour. This needs a PushFire backend with Optimal delivery. An older backend ignores the `timezone` field.
 
 ## Error Types
 
