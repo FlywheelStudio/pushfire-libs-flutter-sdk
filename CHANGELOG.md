@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.6.0]
+## [0.6.0] - 2026-12-06
 
 ### Added
 - **Identity verification.** `loginSubscriber` takes an optional `identityHash`: the HMAC-SHA256 of the external ID that your server computes with the project's identity secret. The SDK stores it in secure storage (iOS Keychain, Android Keystore, through `flutter_secure_storage`) together with its external ID, and sends it in the `X-PushFire-Identity-Hash` header on `login-subscriber`, `logout-subscriber`, `update-subscriber`, `add-subscriber-tag`, `update-subscriber-tag` and `remove-subscriber-tag`. It never sends a hash stored for a different external ID, and it clears the hash on logout, on `reset()`, and when the server moves the device to another subscriber. New projects require the hash; existing projects require it from 2027-12-03. The SDK never computes the hash. See https://www.pushfire.app/docs/guides/identity-verification
