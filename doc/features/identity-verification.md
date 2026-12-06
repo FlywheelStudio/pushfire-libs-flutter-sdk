@@ -1,9 +1,12 @@
 # Identity verification
 
-Version 0.6.0. Implements the SDK side of backend decision 047
-(`pushfire-backend` `docs/decisions/047-identity-verification.md`, branch
-`feature/identity-verification`, not deployed yet). SDK decision:
-[002](../decisions/002-identity-hash-bound-to-external-id.md).
+Version 0.6.0, released on pub.dev 2026-12-06 (tag `v0.6.0`). Implements the SDK side of backend
+decision 047 (`pushfire-backend` `docs/decisions/047-identity-verification.md`, live in production
+since backend v1.32.0 on 2026-12-03, off for every project until the project turns it on).
+Existing projects keep unverified access until 2027-12-03. SDK decisions:
+[002](../decisions/002-identity-hash-bound-to-external-id.md) (hash bound to its external ID),
+[003](../decisions/003-identity-hash-in-secure-storage.md) (secure storage),
+[004](../decisions/004-tag-calls-accept-tag-key.md) (tag keys, not built yet).
 
 ## What it does
 
@@ -41,8 +44,9 @@ Version 0.6.0. Implements the SDK side of backend decision 047
 ## External services
 
 - PushFire API, decision 047. Header `X-PushFire-Identity-Hash`, 64 lowercase hex characters.
-- Firebase extension (planned): a callable that returns the hash for the signed-in Firebase Auth
-  user.
+- Firebase extension 0.3.0: the `getIdentityHash` callable returns `{ externalId, identityHash }`
+  for the signed-in Firebase Auth user. The SDK does not call it; the app passes the result to
+  `loginSubscriber`.
 
 ## Testing
 
@@ -68,5 +72,8 @@ Version 0.6.0. Implements the SDK side of backend decision 047
 - **Keychain accessibility** is the plugin default (unlocked). A gated call while the device is
   locked reads no hash. The option class differs between flutter_secure_storage 9 (`IOSOptions`)
   and 11 (`AppleOptions`), so the SDK does not set it.
+- **Open state races (issue #23).** A late `register-device` reply, a failed logout and an
+  unretried first registration can leave the device or subscriber state out of date. Not fixed
+  in 0.6.0.
 - **flutter_secure_storage 9 to 11 directly** loses stored data (upstream: upgrade to 10 first).
   The app then gets `identity_verification_required` and must log in with the hash again.
