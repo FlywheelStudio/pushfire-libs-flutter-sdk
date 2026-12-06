@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -34,6 +35,17 @@ class DeviceService {
   /// is in use.
   static const Duration reRegisterInterval = Duration(hours: 24);
 
+  /// When register-device or update-device last succeeded, as milliseconds
+  /// since the epoch (UTC), stored as a string. Throttles the session ping.
+  /// The Swift SDK uses the same key and format.
+  static const String lastDeviceActivityAtKey =
+      'pushfire_last_device_activity_at';
+
+  /// The shortest time between two session pings. Each successful device call
+  /// gives the backend an activity sample (at most one per UTC hour), from
+  /// which Optimal delivery learns the subscriber's best push hour.
+  static const Duration sessionPingInterval = Duration(minutes: 30);
+
   /// The first wait after a failed device recovery. It doubles on each further
   /// failure, up to [maxRecoveryBackoff].
   static const Duration initialRecoveryBackoff = Duration(seconds: 30);
@@ -47,6 +59,11 @@ class DeviceService {
   final Future<String?> Function()? getFcmTokenOverride;
   @visibleForTesting
   final Future<bool> Function()? openAppSettingsOverride;
+
+  /// Replaces the platform time zone lookup in tests. Return null, or throw,
+  /// to test the path that leaves the field out.
+  @visibleForTesting
+  final Future<String?> Function()? getTimezoneOverride;
 
   /// The current time. Injectable so tests control the 24-hour check.
   final DateTime Function() _clock;
@@ -66,6 +83,7 @@ class DeviceService {
     this.getDeviceInfoOverride,
     this.getFcmTokenOverride,
     this.openAppSettingsOverride,
+    this.getTimezoneOverride,
     @visibleForTesting DateTime Function()? clock,
     @visibleForTesting Duration recoveryDelay = const Duration(seconds: 1),
   })  : _clock = clock ?? DateTime.now,
@@ -77,6 +95,9 @@ class DeviceService {
 
   /// The registration currently in flight, if any. See [registerDevice].
   Future<Device>? _inFlightRegistration;
+
+  /// The session ping currently in flight, if any. See [sessionPing].
+  Future<bool>? _inFlightPing;
 
   /// Register or update device automatically.
   ///
@@ -141,6 +162,7 @@ class DeviceService {
         model: deviceInfo['model']!,
         appVersion: deviceInfo['appVersion']!,
         pushNotificationEnabled: effectiveEnabled,
+        timezone: await _getTimezone(),
       );
 
       PushFireLogger.logDeviceInfo(device.toJson());
@@ -262,6 +284,7 @@ class DeviceService {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(lastRegisteredAtKey,
           _clock().toUtc().millisecondsSinceEpoch.toString());
+      await _recordDeviceActivity();
 
       final subscriberId = _stringField(response, 'subscriberId');
       try {
@@ -297,6 +320,7 @@ class DeviceService {
         model: device.model,
         appVersion: device.appVersion,
         pushNotificationEnabled: device.pushNotificationEnabled,
+        timezone: device.timezone,
       );
 
   /// Throws [original] when a recent recovery failed and the backoff has not
@@ -393,6 +417,7 @@ class DeviceService {
     try {
       final deviceData = {'data': device.toJson()};
       await _apiClient.patch('update-device', deviceData);
+      await _recordDeviceActivity();
       return device;
     } on PushFireException {
       rethrow;
@@ -401,6 +426,137 @@ class DeviceService {
       throw PushFireDeviceException('Failed to update device: $e',
           originalError: e);
     }
+  }
+
+  /// Store the time of a successful register-device or update-device call.
+  /// A storage failure is logged and never fails the call itself.
+  Future<void> _recordDeviceActivity() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(lastDeviceActivityAtKey,
+          _clock().toUtc().millisecondsSinceEpoch.toString());
+    } catch (e) {
+      PushFireLogger.warning('Failed to store the device activity time', e);
+    }
+  }
+
+  /// Whether a session ping is due: no device call recorded, the last one
+  /// [sessionPingInterval] or more ago, or the stored time is in the future
+  /// (the clock moved back) or unreadable.
+  Future<bool> isSessionPingDue() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(lastDeviceActivityAtKey);
+    final millis = raw == null ? null : int.tryParse(raw);
+    if (millis == null) return true;
+    final last = DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true);
+    final now = _clock().toUtc();
+    if (last.difference(now) > const Duration(minutes: 1)) return true;
+    return now.difference(last) >= sessionPingInterval;
+  }
+
+  /// Send the full device body to update-device so the backend records an
+  /// activity sample for Optimal delivery. The app calls this on resume.
+  ///
+  /// Sends nothing when no device is registered, when a registration is in
+  /// flight (it records activity itself), or when a device call succeeded in
+  /// the last [sessionPingInterval]. Uses the stored FCM token: fetching a
+  /// fresh one could show the permission prompt. A 404 `device_not_found`
+  /// goes through [recoverAndRetry].
+  ///
+  /// Never throws. Returns true when update-device succeeded.
+  Future<bool> sessionPing() {
+    final existing = _inFlightPing;
+    if (existing != null) return existing.then((_) => false);
+    final ping = _runSessionPing();
+    _inFlightPing = ping;
+    return ping;
+  }
+
+  Future<bool> _runSessionPing() async {
+    try {
+      return await _performSessionPing();
+    } catch (e) {
+      PushFireLogger.warning('Session ping failed', e);
+      return false;
+    } finally {
+      _inFlightPing = null;
+    }
+  }
+
+  Future<bool> _performSessionPing() async {
+    if (_inFlightRegistration != null) return false;
+
+    final prefs = await SharedPreferences.getInstance();
+    final deviceId = prefs.getString(_deviceIdKey);
+    final fcmToken = prefs.getString(_fcmTokenKey);
+    if (deviceId == null || fcmToken == null) return false;
+    if (!await isSessionPingDue()) return false;
+
+    final deviceInfo = await _getDeviceInfo();
+    final osPermission = await _isPushNotificationEnabled();
+    final savedPreference = await _getSavedNotificationPreference();
+    final device = Device(
+      id: deviceId,
+      fcmToken: fcmToken,
+      os: deviceInfo['os']!,
+      osVersion: deviceInfo['osVersion']!,
+      language: deviceInfo['language']!,
+      manufacturer: deviceInfo['manufacturer']!,
+      model: deviceInfo['model']!,
+      appVersion: deviceInfo['appVersion']!,
+      // The effective value, as registration sends it. The raw OS value would
+      // turn a device that the app opted out back on at the server.
+      pushNotificationEnabled: osPermission && (savedPreference ?? true),
+      timezone: await _getTimezone(),
+    );
+
+    PushFireLogger.info('Sending session ping for device $deviceId');
+    try {
+      await _updateDevice(device);
+    } on PushFireApiException catch (e) {
+      if (!e.isDeviceNotFound) rethrow;
+      PushFireLogger.warning(
+          'Device $deviceId not found on the server - re-registering');
+      await recoverAndRetry(
+          e, (recovered) => _updateDevice(device.copyWith(id: recovered.id)));
+    }
+    return true;
+  }
+
+  /// The device's IANA time zone, or null when it cannot be read.
+  ///
+  /// Dart's `DateTime.timeZoneName` gives abbreviations such as "PST", which
+  /// are not IANA names, so the SDK asks the platform through
+  /// flutter_timezone.
+  Future<String?> _getTimezone() async {
+    try {
+      final Object? value = getTimezoneOverride != null
+          ? await getTimezoneOverride!()
+          : await FlutterTimezone.getLocalTimezone();
+      return timezoneIdentifier(value);
+    } catch (e) {
+      PushFireLogger.warning('Failed to read the device time zone', e);
+      return null;
+    }
+  }
+
+  /// The IANA name from a flutter_timezone result. Version 4 returns a
+  /// `String`; version 5 returns a `TimezoneInfo` with an `identifier`. The
+  /// SDK accepts both majors, so it reads either shape. Returns null for an
+  /// empty or unknown value.
+  @visibleForTesting
+  static String? timezoneIdentifier(Object? value) {
+    Object? id = value;
+    if (value != null && value is! String) {
+      try {
+        id = (value as dynamic).identifier;
+      } catch (_) {
+        return null;
+      }
+    }
+    if (id is! String) return null;
+    final trimmed = id.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   /// Get FCM token
@@ -778,6 +934,7 @@ class DeviceService {
         model: deviceInfo['model']!,
         appVersion: deviceInfo['appVersion']!,
         pushNotificationEnabled: enabled,
+        timezone: await _getTimezone(),
       );
 
       try {
@@ -866,6 +1023,7 @@ class DeviceService {
     await prefs.remove(_lastPermissionStatusKey);
     await prefs.remove(_notificationPreferenceKey);
     await prefs.remove(lastRegisteredAtKey);
+    await prefs.remove(lastDeviceActivityAtKey);
     PushFireLogger.info('Device data cleared');
   }
 

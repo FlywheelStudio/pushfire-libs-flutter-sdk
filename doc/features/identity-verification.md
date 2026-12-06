@@ -1,6 +1,6 @@
 # Identity verification
 
-Unreleased (next minor). Implements the SDK side of backend decision 047
+Version 0.6.0. Implements the SDK side of backend decision 047
 (`pushfire-backend` `docs/decisions/047-identity-verification.md`, branch
 `feature/identity-verification`, not deployed yet). SDK decision:
 [002](../decisions/002-identity-hash-bound-to-external-id.md).

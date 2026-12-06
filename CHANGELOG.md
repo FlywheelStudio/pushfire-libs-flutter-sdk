@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.6.0]
 
 ### Added
 - **Identity verification.** `loginSubscriber` takes an optional `identityHash`: the HMAC-SHA256 of the external ID that your server computes with the project's identity secret. The SDK stores it in secure storage (iOS Keychain, Android Keystore, through `flutter_secure_storage`) together with its external ID, and sends it in the `X-PushFire-Identity-Hash` header on `login-subscriber`, `logout-subscriber`, `update-subscriber`, `add-subscriber-tag`, `update-subscriber-tag` and `remove-subscriber-tag`. It never sends a hash stored for a different external ID, and it clears the hash on logout, on `reset()`, and when the server moves the device to another subscriber. New projects require the hash; existing projects require it from 2027-12-03. The SDK never computes the hash. See https://www.pushfire.app/docs/guides/identity-verification
@@ -14,6 +14,17 @@
 ### Changed
 - **Debug logging writes field names only.** With `enableLogging: true`, API requests and responses were logged with redacted values (a masked FCM token, `<redacted>` for PII, plain external IDs). They are now logged as field names only, such as `data.externalId, data.email`. A response body that is not JSON is logged as its length. The identity hash header is never logged.
 - The README says that `apiKey` must be the public key (`pf_pk_…`) and never a secret key (`pf_sk_…`).
+
+## [0.5.0]
+
+### Added
+- **Automatic time zone on device calls.** Every `register-device` and `update-device` body carries the device's IANA time zone (for example `Europe/Madrid`) in a new `timezone` field, read with `flutter_timezone`. If the lookup fails, the SDK leaves the field out. `Device.timezone` exposes the value.
+- **Session ping on resume, at most every 30 minutes.** When the app returns to the foreground, and after `initialize()`, the SDK sends the full device body to `update-device`. Any successful `register-device` or `update-device` call resets the 30-minute timer (`pushfire_last_device_activity_at`), so a resume makes at most one device call. No ping without a registered device; a failed ping never throws.
+
+Optimal delivery uses both to learn each subscriber's best push hour. Needs a PushFire backend with Optimal delivery; an older backend ignores the new field.
+
+### Changed
+- **New dependency `flutter_timezone` (`>=4.0.0 <6.0.0`).** The minimum Dart SDK is now 3.4.0 and the minimum Flutter is 3.22.0, as `flutter_timezone` requires. Version 5.x needs Flutter 3.29 or later; on older Flutter, pub picks 4.x.
 
 ## [0.4.0]
 
