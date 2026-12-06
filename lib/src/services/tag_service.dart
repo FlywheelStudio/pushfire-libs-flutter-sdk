@@ -35,7 +35,8 @@ class TagService {
       };
 
       // Make API call
-      await _apiClient.post('add-subscriber-tag', tagData);
+      await _apiClient.post('add-subscriber-tag', tagData,
+          identityHash: await _subscriberService.currentIdentityHash());
 
       // Create tag object
       final tag = SubscriberTag(
@@ -80,7 +81,8 @@ class TagService {
       };
 
       // Make API call
-      await _apiClient.patch('update-subscriber-tag', tagData);
+      await _apiClient.patch('update-subscriber-tag', tagData,
+          identityHash: await _subscriberService.currentIdentityHash());
 
       // Create tag object
       final tag = SubscriberTag(
@@ -124,7 +126,8 @@ class TagService {
       };
 
       // Make API call
-      await _apiClient.delete('remove-subscriber-tag', tagData);
+      await _apiClient.delete('remove-subscriber-tag', tagData,
+          identityHash: await _subscriberService.currentIdentityHash());
 
       PushFireLogger.info('Tag removed successfully: $tagId');
     } on PushFireException {
@@ -147,6 +150,9 @@ class TagService {
       try {
         final tag = await addTag(entry.key, entry.value);
         results.add(tag);
+      } on PushFireIdentityVerificationException {
+        // Terminal: every other tag in the batch would fail the same way.
+        rethrow;
       } catch (e) {
         errors[entry.key] = e;
         PushFireLogger.warning('Failed to add tag ${entry.key}: $e');
@@ -177,6 +183,9 @@ class TagService {
       try {
         final tag = await updateTag(entry.key, entry.value);
         results.add(tag);
+      } on PushFireIdentityVerificationException {
+        // Terminal: every other tag in the batch would fail the same way.
+        rethrow;
       } catch (e) {
         errors[entry.key] = e;
         PushFireLogger.warning('Failed to update tag ${entry.key}: $e');
@@ -205,6 +214,9 @@ class TagService {
     for (final tagId in tagIds) {
       try {
         await removeTag(tagId);
+      } on PushFireIdentityVerificationException {
+        // Terminal: every other tag in the batch would fail the same way.
+        rethrow;
       } catch (e) {
         errors[tagId] = e;
         PushFireLogger.warning('Failed to remove tag $tagId: $e');

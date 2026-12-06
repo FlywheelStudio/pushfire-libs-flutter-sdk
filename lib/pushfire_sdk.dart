@@ -32,19 +32,21 @@ import 'src/models/set_notification_result.dart';
 ///
 /// Example usage:
 /// ```dart
-/// // Initialize SDK
+/// // Initialize SDK with the project's public key (pf_pk_...).
+/// // Never put a secret key (pf_sk_...) in an app.
 /// await PushFireSDK.initialize(
 ///   PushFireConfig(
-///     apiKey: 'your-api-key',
+///     apiKey: 'pf_pk_your_public_key',
 ///     enableLogging: true,
 ///   ),
 /// );
 ///
-/// // Login subscriber
+/// // Login subscriber. Your server computes identityHash.
 /// await PushFireSDK.instance.loginSubscriber(
 ///   externalId: '12345',
 ///   name: 'John Doe',
 ///   email: 'john@example.com',
+///   identityHash: hashFromYourServer,
 /// );
 ///
 /// // Add tags
@@ -84,6 +86,24 @@ class PushFireSDK {
 
   /// Login or register a subscriber
   ///
+  /// [identityHash] proves to PushFire that this app user owns [externalId].
+  /// Your server computes it as HMAC-SHA256 of [externalId] with the
+  /// project's identity secret, as 64 lowercase hex characters. The SDK stores
+  /// it in secure storage (iOS Keychain, Android Keystore) and sends it as
+  /// the `X-PushFire-Identity-Hash` header on subscriber and tag calls. Never
+  /// compute it in the app: the identity secret must not ship in an app.
+  ///
+  /// New projects require the hash. Existing projects can send it now and
+  /// must send it from 2027-12-03. See
+  /// https://www.pushfire.app/docs/guides/identity-verification
+  ///
+  /// When [identityHash] is null, the SDK sends the hash stored for this same
+  /// [externalId], if any.
+  ///
+  /// Throws [PushFireIdentityVerificationRequiredException] or
+  /// [PushFireIdentityVerificationFailedException] when the API refuses the
+  /// hash. The SDK does not retry these.
+  ///
   /// Returns null on web.
   Future<Subscriber?> loginSubscriber({
     required String externalId,
@@ -92,6 +112,7 @@ class PushFireSDK {
     String? phone,
     Map<String, dynamic>? metadata,
     String? timezone,
+    String? identityHash,
   }) async {
     if (kIsWeb) return null;
     return await PushFireSDKImpl.instance.loginSubscriber(
@@ -101,7 +122,23 @@ class PushFireSDK {
       phone: phone,
       metadata: metadata,
       timezone: timezone,
+      identityHash: identityHash,
     );
+  }
+
+  /// Replace the identity hash of the logged-in subscriber
+  ///
+  /// Call it with a new hash from your server, for example after the
+  /// project's identity secret was rotated or after a
+  /// [PushFireIdentityVerificationFailedException]. The SDK sends it on the
+  /// next subscriber and tag calls. The SDK clears the hash on logout.
+  ///
+  /// Throws [PushFireSubscriberException] when no subscriber is logged in.
+  ///
+  /// Does nothing on web.
+  Future<void> setIdentityHash(String hash) async {
+    if (kIsWeb) return;
+    await PushFireSDKImpl.instance.setIdentityHash(hash);
   }
 
   /// Update current subscriber information
@@ -203,6 +240,12 @@ class PushFireSDK {
   /// Create a workflow execution
   ///
   /// Returns empty map on web.
+  ///
+  /// Deprecated: a public key (pf_pk_) cannot start a workflow, and a secret
+  /// key (pf_sk_) must never ship in an app. Removal in the next major
+  /// version.
+  @Deprecated('Starting a workflow needs the secret key (pf_sk_). '
+      'Call create-workflow-execution from your server.')
   Future<Map<String, dynamic>> createWorkflowExecution(
     WorkflowExecutionRequest request,
   ) async {
@@ -213,6 +256,12 @@ class PushFireSDK {
   /// Create an immediate workflow execution for subscribers
   ///
   /// Returns empty map on web.
+  ///
+  /// Deprecated: a public key (pf_pk_) cannot start a workflow, and a secret
+  /// key (pf_sk_) must never ship in an app. Removal in the next major
+  /// version.
+  @Deprecated('Starting a workflow needs the secret key (pf_sk_). '
+      'Call create-workflow-execution from your server.')
   Future<Map<String, dynamic>> createImmediateWorkflowForSubscribers({
     required String workflowId,
     required List<String> subscriberIds,
@@ -227,6 +276,12 @@ class PushFireSDK {
   /// Create an immediate workflow execution for segments
   ///
   /// Returns empty map on web.
+  ///
+  /// Deprecated: a public key (pf_pk_) cannot start a workflow, and a secret
+  /// key (pf_sk_) must never ship in an app. Removal in the next major
+  /// version.
+  @Deprecated('Starting a workflow needs the secret key (pf_sk_). '
+      'Call create-workflow-execution from your server.')
   Future<Map<String, dynamic>> createImmediateWorkflowForSegments({
     required String workflowId,
     required List<String> segmentIds,
@@ -243,6 +298,12 @@ class PushFireSDK {
   /// [scheduledFor] is an absolute instant; a local DateTime is converted to UTC before being sent.
   ///
   /// Returns empty map on web.
+  ///
+  /// Deprecated: a public key (pf_pk_) cannot start a workflow, and a secret
+  /// key (pf_sk_) must never ship in an app. Removal in the next major
+  /// version.
+  @Deprecated('Starting a workflow needs the secret key (pf_sk_). '
+      'Call create-workflow-execution from your server.')
   Future<Map<String, dynamic>> createScheduledWorkflowForSubscribers({
     required String workflowId,
     required List<String> subscriberIds,
@@ -261,6 +322,12 @@ class PushFireSDK {
   /// [scheduledFor] is an absolute instant; a local DateTime is converted to UTC before being sent.
   ///
   /// Returns empty map on web.
+  ///
+  /// Deprecated: a public key (pf_pk_) cannot start a workflow, and a secret
+  /// key (pf_sk_) must never ship in an app. Removal in the next major
+  /// version.
+  @Deprecated('Starting a workflow needs the secret key (pf_sk_). '
+      'Call create-workflow-execution from your server.')
   Future<Map<String, dynamic>> createScheduledWorkflowForSegments({
     required String workflowId,
     required List<String> segmentIds,

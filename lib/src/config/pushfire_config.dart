@@ -1,6 +1,9 @@
 /// Configuration class for PushFire SDK
 class PushFireConfig {
-  /// API key for authentication
+  /// The project's public API key (`pf_pk_...`).
+  ///
+  /// Never use a secret key (`pf_sk_...`) here. Anyone can extract a key
+  /// from an app, and a secret key gives full access to the project.
   final String apiKey;
 
   /// Base URL for the PushFire API

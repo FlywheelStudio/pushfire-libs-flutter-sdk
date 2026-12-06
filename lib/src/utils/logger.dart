@@ -137,28 +137,70 @@ class PushFireLogger {
     return body;
   }
 
-  /// Log API request
+  /// The field names in [body], as dotted paths, without any value.
+  ///
+  /// `{'data': {'fcmToken': 't', 'tags': [{'id': 1}]}}` gives
+  /// `data.fcmToken, data.tags[].id`. Request and response bodies carry the
+  /// FCM token, email, phone, metadata, tag values and external IDs (often an
+  /// email), so the API logger writes the names only.
+  static List<String> fieldNames(Map<String, dynamic> body) {
+    // Insertion-ordered set: a list of maps lists each name once.
+    final names = <String>{};
+    void walk(Object? value, String path) {
+      if (value is Map && value.isNotEmpty) {
+        value.forEach((k, v) => walk(v, path.isEmpty ? '$k' : '$path.$k'));
+      } else if (value is List && value.whereType<Map>().isNotEmpty) {
+        for (final item in value.whereType<Map>()) {
+          walk(item, '$path[]');
+        }
+      } else if (value is List) {
+        names.add('$path[]');
+      } else if (path.isNotEmpty) {
+        names.add(path);
+      }
+    }
+
+    walk(body, '');
+    return names.toList();
+  }
+
+  /// Field names of a raw JSON response body, or its length when it is not a
+  /// JSON object.
+  @visibleForTesting
+  static String describeBody(String body) {
+    try {
+      final decoded = json.decode(body);
+      if (decoded is Map<String, dynamic>) {
+        return 'fields: ${fieldNames(decoded).join(', ')}';
+      }
+    } catch (_) {
+      // Not JSON; fall through.
+    }
+    return '${body.length} characters';
+  }
+
+  /// Log API request. Writes the field names of [body], never the values.
   static void logApiRequest(
       String method, String url, Map<String, dynamic>? body) {
     if (_enableLogging) {
       final message = 'API Request: $method $url';
       if (body != null) {
-        debug('$message\nBody: ${redact(body)}');
+        debug('$message\nFields: ${fieldNames(body).join(', ')}');
       } else {
         debug(message);
       }
     }
   }
 
-  /// Log API response
+  /// Log API response. Writes the field names of [body], never the values:
+  /// register-device returns the device row and login-subscriber the
+  /// subscriber row.
   static void logApiResponse(
       String method, String url, int statusCode, String? body) {
     if (_enableLogging) {
       final message = 'API Response: $method $url - Status: $statusCode';
       if (body != null && body.isNotEmpty) {
-        // Responses echo back what was sent: register-device returns the device
-        // row, login-subscriber the subscriber row.
-        debug('$message\nResponse: ${redactBody(body)}');
+        debug('$message\nResponse ${describeBody(body)}');
       } else {
         debug(message);
       }

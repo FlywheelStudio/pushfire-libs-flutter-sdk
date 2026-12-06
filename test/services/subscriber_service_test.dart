@@ -24,16 +24,16 @@ class FakeApiClient extends PushFireApiClient {
   void returnOnPost(Map<String, dynamic> response) => _postResponse = response;
 
   @override
-  Future<Map<String, dynamic>> post(
-      String endpoint, Map<String, dynamic> data) async {
+  Future<Map<String, dynamic>> post(String endpoint, Map<String, dynamic> data,
+      {String? identityHash}) async {
     if (_postError != null) throw _postError!;
     lastPostData = data;
     return _postResponse;
   }
 
   @override
-  Future<Map<String, dynamic>> patch(
-      String endpoint, Map<String, dynamic> data) async {
+  Future<Map<String, dynamic>> patch(String endpoint, Map<String, dynamic> data,
+      {String? identityHash}) async {
     lastPatchData = data;
     return {'success': true};
   }

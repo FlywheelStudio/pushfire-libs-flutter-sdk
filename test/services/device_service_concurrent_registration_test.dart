@@ -17,8 +17,8 @@ class SlowFakeApiClient extends PushFireApiClient {
       : super(const PushFireConfig(apiKey: 'test', baseUrl: 'http://test/'));
 
   @override
-  Future<Map<String, dynamic>> post(
-      String endpoint, Map<String, dynamic> data) async {
+  Future<Map<String, dynamic>> post(String endpoint, Map<String, dynamic> data,
+      {String? identityHash}) async {
     postEndpoints.add(endpoint);
     await Future<void>.delayed(postDelay);
     // A distinct id per call, so a second registration is visible in the
@@ -27,8 +27,8 @@ class SlowFakeApiClient extends PushFireApiClient {
   }
 
   @override
-  Future<Map<String, dynamic>> patch(
-      String endpoint, Map<String, dynamic> data) async {
+  Future<Map<String, dynamic>> patch(String endpoint, Map<String, dynamic> data,
+      {String? identityHash}) async {
     patchEndpoints.add(endpoint);
     await Future<void>.delayed(postDelay);
     return {'success': true};
