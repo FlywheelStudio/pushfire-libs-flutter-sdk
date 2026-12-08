@@ -5,17 +5,22 @@ import 'package:flutter/widgets.dart';
 import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuth, User;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' as sp;
 import 'api/pushfire_api_client.dart';
 import 'config/pushfire_config.dart';
 import 'exceptions/pushfire_exceptions.dart';
 import 'models/device.dart';
+import 'models/notification_opened.dart';
 import 'models/subscriber.dart';
 import 'models/subscriber_tag.dart';
 import 'models/workflow_execution.dart';
 import 'models/notification_status.dart';
 import 'models/set_notification_result.dart';
 import 'services/device_service.dart';
+import 'services/message_analytics_service.dart';
+import 'services/notification_events_service.dart';
 import 'services/subscriber_service.dart';
 import 'services/tag_service.dart';
 import 'services/workflow_service.dart';
@@ -32,6 +37,8 @@ class PushFireSDKImpl with WidgetsBindingObserver {
   late final SubscriberService _subscriberService;
   late final TagService _tagService;
   late final WorkflowService _workflowService;
+  late final MessageAnalyticsService _messageAnalytics;
+  late final NotificationEventsService _notificationEvents;
 
   Device? _currentDevice;
   Subscriber? _currentSubscriber;
@@ -47,6 +54,7 @@ class PushFireSDKImpl with WidgetsBindingObserver {
   StreamSubscription<String>? _fcmTokenRefreshSubscription;
   StreamSubscription<sp.AuthState>? _supabaseAuthSubscription;
   StreamSubscription<User?>? _firebaseAuthSubscription;
+  StreamSubscription<Device>? _analyticsDeviceSubscription;
 
   // The permission check currently in flight, if any. Concurrent callers join
   // it rather than starting a second one. See _guardedPermissionCheck.
@@ -132,8 +140,16 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     _tagService = TagService(_apiClient, _subscriberService);
     _workflowService = WorkflowService(_apiClient);
 
+    // Push receipts and taps. Listen before the first registration, which
+    // can wait seconds for the APNs token: a tap in that time would be lost.
+    _setupNotificationEvents();
+
     // Auto-register device
     await _autoRegisterDevice();
+
+    // Send the receipts an earlier launch or a background isolate left in the
+    // queue, and the capability report.
+    unawaited(_messageAnalytics.flush());
 
     // Set up FCM token refresh listener
     _setupFcmTokenRefreshListener();
@@ -256,6 +272,87 @@ class PushFireSDKImpl with WidgetsBindingObserver {
       PushFireLogger.warning('Device auto-registration failed', e);
       // Don't throw here - allow SDK to continue working
     }
+    // Send a logout that the server did not confirm in an earlier launch.
+    unawaited(_subscriberService.retryPendingLogout());
+  }
+
+  /// Report push `delivered` and `opened`, and pass taps to the app.
+  void _setupNotificationEvents() {
+    _messageAnalytics = MessageAnalyticsService(
+      _apiClient,
+      getDeviceId: _deviceService.getDeviceId,
+    );
+    Stream<RemoteMessage> guarded(Stream<RemoteMessage> Function() get) {
+      try {
+        return get();
+      } catch (e) {
+        PushFireLogger.warning('Could not listen for push messages', e);
+        return const Stream.empty();
+      }
+    }
+
+    _notificationEvents = NotificationEventsService(
+      _messageAnalytics,
+      onMessage: guarded(() => FirebaseMessaging.onMessage),
+      onMessageOpenedApp: guarded(() => FirebaseMessaging.onMessageOpenedApp),
+      getInitialMessage: () => FirebaseMessaging.instance.getInitialMessage(),
+    );
+    // Read the tap that started the app now (decision 007), not when the app
+    // asks: every open counts.
+    unawaited(_notificationEvents.start());
+    // A device that registers late (for example when the APNs token arrives
+    // after initialize) still gets its capability report and its queue sent.
+    _analyticsDeviceSubscription = _deviceRegisteredController.stream
+        .listen((_) => unawaited(_messageAnalytics.flush()));
+  }
+
+  /// Every notification tap, the cold-start one included (decision 007).
+  Stream<PushFireNotificationOpened> get onNotificationOpened =>
+      _notificationEvents.onNotificationOpened;
+
+  /// The notification whose tap started the app, or null. Reports `opened`.
+  Future<PushFireNotificationOpened?> getInitialNotification() {
+    _ensureInitialized();
+    return _notificationEvents.initialNotification();
+  }
+
+  /// Report `opened` for a message the app read itself. Never throws.
+  Future<void> handleNotificationOpened(RemoteMessage message) {
+    _ensureInitialized();
+    return _notificationEvents.reportOpened(message);
+  }
+
+  /// Report `delivered` from the app's FirebaseMessaging background handler.
+  ///
+  /// The handler runs in its own isolate, where the SDK is usually not
+  /// initialized. This sends the receipt with [config] and closes its HTTP
+  /// client. A receipt that cannot be sent stays in the queue for the next
+  /// launch. Each background isolate is a new session: a `403
+  /// feature_disabled` there drops the receipt silently. Never throws.
+  static Future<void> handleBackgroundMessage(
+    RemoteMessage message,
+    PushFireConfig config, {
+    @visibleForTesting http.Client? httpClient,
+  }) async {
+    try {
+      if (_isInitialized && _instance != null) {
+        await _instance!._messageAnalytics.recordDelivered(message.data);
+        return;
+      }
+      if (MessageAnalyticsService.messageIdFrom(message.data) == null) return;
+      final client = PushFireApiClient(config, httpClient: httpClient);
+      try {
+        await MessageAnalyticsService(
+          client,
+          getDeviceId: () async => (await SharedPreferences.getInstance())
+              .getString(DeviceService.deviceIdKey),
+        ).recordDelivered(message.data);
+      } finally {
+        client.dispose();
+      }
+    } catch (e) {
+      PushFireLogger.warning('Could not report a background push', e);
+    }
   }
 
   /// Set up FCM token refresh listener
@@ -309,6 +406,8 @@ class PushFireSDKImpl with WidgetsBindingObserver {
       // Check for permission status changes when app comes to foreground
       // Use unawaited since this is a synchronous callback, but guard against overlapping calls
       unawaited(_checkPermissionStatusOnResume());
+      // Retry the push receipts that an earlier send left in the queue.
+      unawaited(_messageAnalytics.flush());
     }
   }
 
@@ -347,34 +446,58 @@ class PushFireSDKImpl with WidgetsBindingObserver {
   /// Check permission status when app resumes
   /// This method is safe to call multiple times - it guards against overlapping executions
   Future<void> _checkPermissionStatusOnResume() async {
-    try {
-      PushFireLogger.info(
-          'App resumed - checking notification permission status');
-      final updatedDevice = await _guardedPermissionCheck();
-
-      if (updatedDevice != null) {
-        // Device was already re-registered by checkAndHandlePermissionStatusChange
-        // Just update the current device reference and emit event
-        _currentDevice = updatedDevice;
-        _deviceRegisteredController.add(updatedDevice);
-        PushFireLogger.info('Device updated after permission status change');
-      } else if (await _deviceService.getDeviceId() != null &&
-          await _deviceService.isRegistrationDue()) {
-        // An app can stay alive for days. Run the daily re-register on
-        // resume too, not only at start and on token refresh.
-        PushFireLogger.info('Daily device re-registration is due on resume');
-        final device = await _deviceService.registerDevice();
+    PushFireLogger.info(
+        'App resumed - checking notification permission status');
+    await runResumeChecks(
+      deviceService: _deviceService,
+      subscriberService: _subscriberService,
+      permissionCheck: _guardedPermissionCheck,
+      onDeviceRegistered: (device) {
         _currentDevice = device;
         _deviceRegisteredController.add(device);
+      },
+    );
+  }
+
+  /// The work done on each app resume. Extracted so it can be tested without
+  /// a live SDK singleton, which needs Firebase.
+  ///
+  /// 1. No device id stored (the first registration failed or had no token):
+  ///    register now instead of waiting for a cold start (issue #23).
+  ///    Otherwise sync a changed OS permission, then run the daily
+  ///    re-register when it is due (an app can stay alive for days).
+  /// 2. Send a logout that the server has not confirmed (issue #23).
+  /// 3. Optimal delivery session ping. It is throttled to one per 30 minutes,
+  ///    and a device call in step 1 counts as one, so a resume makes at most
+  ///    one device call.
+  ///
+  /// Never throws.
+  @visibleForTesting
+  static Future<void> runResumeChecks({
+    required DeviceService deviceService,
+    required SubscriberService subscriberService,
+    required Future<Device?> Function() permissionCheck,
+    required void Function(Device device) onDeviceRegistered,
+  }) async {
+    try {
+      Device? device;
+      if (await deviceService.getDeviceId() == null) {
+        PushFireLogger.info('No device registered yet - registering on resume');
+        device = await deviceService.registerDevice();
+      } else {
+        device = await permissionCheck();
+        if (device == null && await deviceService.isRegistrationDue()) {
+          PushFireLogger.info('Daily device re-registration is due on resume');
+          device = await deviceService.registerDevice();
+        }
       }
+      if (device != null) onDeviceRegistered(device);
     } catch (e) {
       PushFireLogger.warning(
           'Failed to check permission status on app resume', e);
     }
-    // Optimal delivery: give the backend an activity sample. The ping is
-    // throttled to one per 30 minutes, and a register-device or update-device
-    // call above counts as one, so a resume makes at most one device call.
-    await _deviceService.sessionPing();
+    await subscriberService.retryPendingLogout();
+    await deviceService.sessionPing();
   }
 
   /// Login subscriber
@@ -459,12 +582,13 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     }
   }
 
-  /// Add tag to current subscriber
+  /// Replace the identity hash of the logged-in subscriber
   Future<void> setIdentityHash(String hash) async {
     _ensureInitialized();
     await _subscriberService.setIdentityHash(hash);
   }
 
+  /// Add tag to current subscriber
   Future<SubscriberTag> addTag(String tagId, String value) async {
     _ensureInitialized();
     return await _tagService.addTag(tagId, value);
@@ -480,6 +604,24 @@ class PushFireSDKImpl with WidgetsBindingObserver {
   Future<void> removeTag(String tagId) async {
     _ensureInitialized();
     return await _tagService.removeTag(tagId);
+  }
+
+  /// Add a tag by its tag key
+  Future<SubscriberTag> addTagByKey(String tagKey, String value) async {
+    _ensureInitialized();
+    return await _tagService.addTagByKey(tagKey, value);
+  }
+
+  /// Update a tag by its tag key
+  Future<SubscriberTag> updateTagByKey(String tagKey, String value) async {
+    _ensureInitialized();
+    return await _tagService.updateTagByKey(tagKey, value);
+  }
+
+  /// Remove a tag by its tag key
+  Future<void> removeTagByKey(String tagKey) async {
+    _ensureInitialized();
+    return await _tagService.removeTagByKey(tagKey);
   }
 
   /// Add multiple tags
@@ -685,6 +827,8 @@ class PushFireSDKImpl with WidgetsBindingObserver {
       logoutSubscriber: logoutSubscriber,
     );
 
+    await _messageAnalytics.clear();
+
     // Reset current state
     _currentDevice = null;
     _currentSubscriber = null;
@@ -748,6 +892,9 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     _supabaseAuthSubscription = null;
     _firebaseAuthSubscription?.cancel();
     _firebaseAuthSubscription = null;
+    _analyticsDeviceSubscription?.cancel();
+    _analyticsDeviceSubscription = null;
+    _notificationEvents.dispose();
 
     _apiClient.dispose();
     _deviceRegisteredController.close();

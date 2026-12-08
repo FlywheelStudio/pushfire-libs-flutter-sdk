@@ -12,102 +12,49 @@ class TagService {
   TagService(this._apiClient, this._subscriberService);
 
   /// Add a tag to the current subscriber
-  Future<SubscriberTag> addTag(String tagId, String value) async {
-    try {
-      // Value omitted: tag values routinely hold an email, plan or region.
-      PushFireLogger.info('Adding tag: $tagId');
-
-      // Get current subscriber ID
-      final subscriberId = await _subscriberService.getSubscriberId();
-      if (subscriberId == null) {
-        throw const PushFireTagException(
-          'No subscriber logged in. Call loginSubscriber() first.',
-        );
-      }
-
-      // Create tag data
-      final tagData = {
-        'data': {
-          'tagId': tagId,
-          'subscriberId': subscriberId,
-          'value': value,
-        },
-      };
-
-      // Make API call
-      await _apiClient.post('add-subscriber-tag', tagData,
-          identityHash: await _subscriberService.currentIdentityHash());
-
-      // Create tag object
-      final tag = SubscriberTag(
-        tagId: tagId,
-        subscriberId: subscriberId,
-        value: value,
-      );
-
-      PushFireLogger.info('Tag added successfully: $tagId');
-      return tag;
-    } on PushFireException {
-      rethrow;
-    } catch (e) {
-      PushFireLogger.error('Unexpected error adding tag', e);
-      throw PushFireTagException(
-        'Failed to add tag: $e',
-        originalError: e,
-      );
-    }
-  }
+  Future<SubscriberTag> addTag(String tagId, String value) =>
+      _send(_TagCall.add, tagId: tagId, value: value);
 
   /// Update a tag value for the current subscriber
-  Future<SubscriberTag> updateTag(String tagId, String value) async {
-    try {
-      PushFireLogger.info('Updating tag: $tagId');
-
-      // Get current subscriber ID
-      final subscriberId = await _subscriberService.getSubscriberId();
-      if (subscriberId == null) {
-        throw const PushFireTagException(
-          'No subscriber logged in. Call loginSubscriber() first.',
-        );
-      }
-
-      // Create tag data
-      final tagData = {
-        'data': {
-          'tagId': tagId,
-          'subscriberId': subscriberId,
-          'value': value,
-        },
-      };
-
-      // Make API call
-      await _apiClient.patch('update-subscriber-tag', tagData,
-          identityHash: await _subscriberService.currentIdentityHash());
-
-      // Create tag object
-      final tag = SubscriberTag(
-        tagId: tagId,
-        subscriberId: subscriberId,
-        value: value,
-      );
-
-      PushFireLogger.info('Tag updated successfully: $tagId');
-      return tag;
-    } on PushFireException {
-      rethrow;
-    } catch (e) {
-      PushFireLogger.error('Unexpected error updating tag', e);
-      throw PushFireTagException(
-        'Failed to update tag: $e',
-        originalError: e,
-      );
-    }
-  }
+  Future<SubscriberTag> updateTag(String tagId, String value) =>
+      _send(_TagCall.update, tagId: tagId, value: value);
 
   /// Remove a tag from the current subscriber
-  Future<void> removeTag(String tagId) async {
+  Future<void> removeTag(String tagId) => _send(_TagCall.remove, tagId: tagId);
+
+  /// Add a tag to the current subscriber, named by its tag key (decision
+  /// 004). [tagKey] has 1 to 64 characters.
+  Future<SubscriberTag> addTagByKey(String tagKey, String value) =>
+      _send(_TagCall.add, tagKey: tagKey, value: value);
+
+  /// Update a tag value, named by its tag key.
+  Future<SubscriberTag> updateTagByKey(String tagKey, String value) =>
+      _send(_TagCall.update, tagKey: tagKey, value: value);
+
+  /// Remove a tag, named by its tag key.
+  Future<void> removeTagByKey(String tagKey) =>
+      _send(_TagCall.remove, tagKey: tagKey);
+
+  /// The longest tag key the API accepts.
+  static const int maxTagKeyLength = 64;
+
+  /// Sends one tag call. Exactly one of [tagId] and [tagKey] is set: the API
+  /// refuses a body with both or neither.
+  Future<SubscriberTag> _send(
+    _TagCall call, {
+    String? tagId,
+    String? tagKey,
+    String? value,
+  }) async {
+    assert((tagId == null) != (tagKey == null));
+    if (tagKey != null && (tagKey.isEmpty || tagKey.length > maxTagKeyLength)) {
+      throw ArgumentError.value(
+          tagKey, 'tagKey', 'must have 1 to $maxTagKeyLength characters');
+    }
+    final name = tagId ?? tagKey!;
     try {
-      PushFireLogger.info('Removing tag: $tagId');
+      // Value omitted: tag values routinely hold an email, plan or region.
+      PushFireLogger.info('${call.label} tag: $name');
 
       // Get current subscriber ID
       final subscriberId = await _subscriberService.getSubscriberId();
@@ -117,25 +64,38 @@ class TagService {
         );
       }
 
-      // Create tag data
       final tagData = {
         'data': {
-          'tagId': tagId,
+          if (tagId != null) 'tagId': tagId,
+          if (tagKey != null) 'tagKey': tagKey,
           'subscriberId': subscriberId,
+          if (value != null) 'value': value,
         },
       };
+      final hash = await _subscriberService.currentIdentityHash();
 
-      // Make API call
-      await _apiClient.delete('remove-subscriber-tag', tagData,
-          identityHash: await _subscriberService.currentIdentityHash());
+      switch (call) {
+        case _TagCall.add:
+          await _apiClient.post(call.endpoint, tagData, identityHash: hash);
+        case _TagCall.update:
+          await _apiClient.patch(call.endpoint, tagData, identityHash: hash);
+        case _TagCall.remove:
+          await _apiClient.delete(call.endpoint, tagData, identityHash: hash);
+      }
 
-      PushFireLogger.info('Tag removed successfully: $tagId');
+      PushFireLogger.info('Tag ${call.done} successfully: $name');
+      return SubscriberTag(
+        tagId: tagId ?? '',
+        tagKey: tagKey,
+        subscriberId: subscriberId,
+        value: value ?? '',
+      );
     } on PushFireException {
       rethrow;
     } catch (e) {
-      PushFireLogger.error('Unexpected error removing tag', e);
+      PushFireLogger.error('Unexpected error ${call.verbIng} tag', e);
       throw PushFireTagException(
-        'Failed to remove tag: $e',
+        'Failed to ${call.verb.toLowerCase()} tag: $e',
         originalError: e,
       );
     }
@@ -235,4 +195,17 @@ class TagService {
       }
     }
   }
+}
+
+enum _TagCall {
+  add('add-subscriber-tag', 'Adding', 'Add', 'added', 'adding'),
+  update('update-subscriber-tag', 'Updating', 'Update', 'updated', 'updating'),
+  remove('remove-subscriber-tag', 'Removing', 'Remove', 'removed', 'removing');
+
+  const _TagCall(this.endpoint, this.label, this.verb, this.done, this.verbIng);
+  final String endpoint;
+  final String label;
+  final String verb;
+  final String done;
+  final String verbIng;
 }

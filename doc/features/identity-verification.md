@@ -6,7 +6,7 @@ since backend v1.32.0 on 2026-12-03, off for every project until the project tur
 Existing projects keep unverified access until 2027-12-03. SDK decisions:
 [002](../decisions/002-identity-hash-bound-to-external-id.md) (hash bound to its external ID),
 [003](../decisions/003-identity-hash-in-secure-storage.md) (secure storage),
-[004](../decisions/004-tag-calls-accept-tag-key.md) (tag keys, not built yet).
+[004](../decisions/004-tag-calls-accept-tag-key.md) (tag keys, built in 0.7.0).
 
 ## What it does
 
@@ -72,8 +72,7 @@ Existing projects keep unverified access until 2027-12-03. SDK decisions:
 - **Keychain accessibility** is the plugin default (unlocked). A gated call while the device is
   locked reads no hash. The option class differs between flutter_secure_storage 9 (`IOSOptions`)
   and 11 (`AppleOptions`), so the SDK does not set it.
-- **Open state races (issue #23).** A late `register-device` reply, a failed logout and an
-  unretried first registration can leave the device or subscriber state out of date. Not fixed
-  in 0.6.0.
+- **State races (issue #23)** were open in 0.6.0 and are fixed in 0.7.0. See
+  [session-races.md](session-races.md).
 - **flutter_secure_storage 9 to 11 directly** loses stored data (upstream: upgrade to 10 first).
   The app then gets `identity_verification_required` and must log in with the hash again.

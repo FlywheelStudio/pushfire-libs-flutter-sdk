@@ -19,6 +19,9 @@ class DeviceService {
   final PushFireApiClient _apiClient;
   final PushFireConfig _config;
   static const String _deviceIdKey = 'pushfire_device_id';
+
+  /// SharedPreferences key of the stored device id.
+  static const String deviceIdKey = _deviceIdKey;
   static const String _fcmTokenKey = 'pushfire_fcm_token';
   static const String _lastPermissionStatusKey =
       'pushfire_last_permission_status';
@@ -72,9 +75,28 @@ class DeviceService {
   final Duration _recoveryDelay;
 
   /// Called after every successful register-device call with the subscriber
-  /// id the server returned for this device. [SubscriberService] uses it to
-  /// drop a cached subscriber that the device no longer belongs to.
-  Future<void> Function(String? subscriberId)? onRegisteredSubscriber;
+  /// id the server returned for this device, and the session generation read
+  /// before the request went out. [SubscriberService] uses it to drop a
+  /// cached subscriber that the device no longer belongs to, and ignores a
+  /// reply whose generation is older than the latest login or logout.
+  Future<void> Function(String? subscriberId, int generation)?
+      onRegisteredSubscriber;
+
+  /// The current session generation. [SubscriberService] changes it at the
+  /// start and the end of each login and logout. See issue #23.
+  int Function()? sessionGeneration;
+
+  /// Called when update-device answers 409 `device_token_exists` and
+  /// register-device returned the device that already has the token. The SDK
+  /// uses that device whatever this does. [SubscriberService] detaches a
+  /// foreign subscriber and logs the local subscriber in again (decision
+  /// 006). It must not wait for a registration: it runs inside one.
+  Future<void> Function(String deviceId, String? subscriberId)?
+      onTokenOwnedByAnotherDevice;
+
+  /// FCM tokens for which this session already tried the 409 recovery. One
+  /// attempt per token per session, so a refused recovery never loops.
+  final Set<String> _tokenConflictAttempts = <String>{};
 
   DeviceService(
     this._apiClient,
@@ -122,6 +144,20 @@ class DeviceService {
     final registration = _runRegistration();
     _inFlightRegistration = registration;
     return registration;
+  }
+
+  /// Waits for the registration in flight, if any. Never throws.
+  ///
+  /// Login and logout call it first, so a register-device reply that left
+  /// before them cannot change the session they set up (issue #23).
+  Future<void> waitForRegistration() async {
+    final registration = _inFlightRegistration;
+    if (registration == null) return;
+    try {
+      await registration;
+    } catch (_) {
+      // The caller only waits. The registration reports its own error.
+    }
   }
 
   /// Wraps [_performRegistration] so the guard is released on both success and
@@ -208,9 +244,14 @@ class DeviceService {
       } else if (existingDeviceId != null) {
         // Device registered but FCM token changed - update
         PushFireLogger.info('Updating device with new FCM token');
-        final result = await _updateDeviceRecoveringInPlace(
-            device.copyWith(id: existingDeviceId));
-        registeredDevice = result.device;
+        try {
+          final result = await _updateDeviceRecoveringInPlace(
+              device.copyWith(id: existingDeviceId));
+          registeredDevice = result.device;
+        } on PushFireApiException catch (e) {
+          if (!e.isDeviceTokenExists) rethrow;
+          registeredDevice = await _adoptDeviceOwningToken(device, e);
+        }
       } else {
         // New device registration
         PushFireLogger.info('Registering new device');
@@ -261,6 +302,54 @@ class DeviceService {
   /// The server answers with the device id and the id of the subscriber the
   /// device belongs to. For a known token it returns the existing ids.
   Future<Device> _registerNewDevice(Device device) async {
+    final generation = sessionGeneration?.call() ?? 0;
+    final result = await _postRegisterDevice(device);
+    try {
+      await onRegisteredSubscriber?.call(result.subscriberId, generation);
+    } catch (e) {
+      PushFireLogger.warning('Subscriber check after registration failed', e);
+    }
+    return result.device;
+  }
+
+  /// Update-device answered 409 `device_token_exists`: another device row in
+  /// the project has the new FCM token (decision 006, option A). Register the
+  /// token, which returns that device and its subscriber, use that device,
+  /// and let [onTokenOwnedByAnotherDevice] move the subscriber.
+  ///
+  /// One attempt per token per session. When register-device fails, its
+  /// error is thrown and the stored device id stays as it was. A failure in
+  /// the subscriber step only logs a warning and is not retried.
+  Future<Device> _adoptDeviceOwningToken(
+      Device device, PushFireApiException original) async {
+    if (!_tokenConflictAttempts.add(device.fcmToken)) {
+      PushFireLogger.warning(
+          'Another device already has this FCM token, and this session '
+          'already tried to use it - keeping the stored device');
+      throw original;
+    }
+    PushFireLogger.warning('Another device already has this FCM token - '
+        'registering the token to use that device');
+    final registered = await _postRegisterDevice(device);
+    final deviceId = registered.device.id!;
+    PushFireLogger.info('Using device $deviceId, which has this FCM token');
+
+    final resolve = onTokenOwnedByAnotherDevice;
+    if (resolve != null) {
+      try {
+        await resolve(deviceId, registered.subscriberId);
+      } catch (e) {
+        PushFireLogger.warning(
+            'Could not move the subscriber to device $deviceId', e);
+      }
+    }
+    return registered.device;
+  }
+
+  /// POST register-device. Stores the registration and activity times.
+  /// Returns the device with its id and the subscriber id from the reply.
+  Future<({Device device, String? subscriberId})> _postRegisterDevice(
+      Device device) async {
     try {
       final deviceData = {'data': _withoutId(device).toJson()};
       final response = await _apiClient.post('register-device', deviceData);
@@ -286,14 +375,10 @@ class DeviceService {
           _clock().toUtc().millisecondsSinceEpoch.toString());
       await _recordDeviceActivity();
 
-      final subscriberId = _stringField(response, 'subscriberId');
-      try {
-        await onRegisteredSubscriber?.call(subscriberId);
-      } catch (e) {
-        PushFireLogger.warning('Subscriber check after registration failed', e);
-      }
-
-      return device.copyWith(id: deviceId);
+      return (
+        device: device.copyWith(id: deviceId),
+        subscriberId: _stringField(response, 'subscriberId'),
+      );
     } on PushFireException {
       rethrow;
     } catch (e) {

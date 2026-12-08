@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.0] - 2026-12-08
+
+### Added
+- **Notification tap callback with the push link.** `PushFireSDK.instance.onNotificationOpened` is a stream of `PushFireNotificationOpened` events for every tap: the tap that started the app and each tap while the app runs in the background. A listener that subscribes after `initialize()` still gets the cold-start tap. `PushFireSDK.instance.getInitialNotification()` returns the cold-start tap too, the same value on every call, with no second receipt. Each has `link` (the FCM data key `link`, for example `myapp://workout/42`), `data` and `messageId`. The SDK does not open the link: your app decides. PushFire sends `link` from the API release that ships the push link (backend PR #253, not in production on 2026-12-08); until then `link` is null. Handle the cold-start tap in the stream or in `getInitialNotification()`, not both.
+- **Push receipts (push analytics).** The SDK reports `opened` for each tap and `delivered` for each push received while the app is in the foreground, to PushFire's `track-message-events`. Receipts recorded offline are sent on the next launch or resume. When push analytics is off for your project, the API answers `403 feature_disabled`; the SDK stops sending for the session and reports no error. `PushFireSDK.handleBackgroundMessage(message, config)` reports `delivered` from your own FirebaseMessaging background handler. `PushFireSDK.instance.handleNotificationOpened(message)` reports a tap your app read itself. On iOS, delivery to a closed app needs a Notification Service Extension; without one, iOS delivery is an estimate and opens stay exact.
+- **Tag calls by tag key.** `addTagByKey`, `updateTagByKey` and `removeTagByKey` name the tag by its key (for example `paid_plan`, 1 to 64 characters) instead of its ID. `SubscriberTag.tagKey` holds the key; `tagId` is empty for a call by key. The tag ID methods and the bulk methods do not change.
+
+### Changed
+- **The SDK reads `FirebaseMessaging.instance.getInitialMessage()` during `initialize()`** so every open counts. Firebase returns that message only once, so the app's own call after `initialize()` now returns null. Use `onNotificationOpened` or `getInitialNotification()` instead.
+
+### Fixed
+- **A late `register-device` reply no longer logs out a user who just logged in.** `loginSubscriber` and `logoutSubscriber` wait for a registration in flight, and the SDK ignores the subscriber in a reply to a request sent before the latest login or logout.
+- **A failed logout no longer leaves the device linked to the old user.** When `logout-subscriber` fails offline, on a timeout, `408`, `429` or `5xx`, the SDK saves the logout in secure storage and sends it again on start, on resume, and when `register-device` says the device still belongs to that subscriber. A new login sends it once first, then logs in whatever the result. The local session is still cleared at once and the error still reaches your code.
+- **A failed first registration is retried on resume.** Before, a device whose first `register-device` call failed stayed unregistered until the next cold start or token refresh.
+- **A new FCM token that another device already has no longer leaves the device on a dead token.** When `update-device` answers `409 device_token_exists`, the SDK registers the token and uses the device that has it. If that device belongs to another subscriber, the SDK detaches it first and never takes that subscriber over. A logged-in subscriber logs in again on that device with its stored identity hash. One attempt per token per app session. When that detach fails (for example `401` with identity verification on), the SDK still uses the device, logs in nobody, logs one warning and does not retry.
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

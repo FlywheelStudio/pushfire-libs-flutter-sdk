@@ -44,6 +44,11 @@ class PushFireApiException extends PushFireException {
   /// "Device not found". "Subscriber device not found" (logout) is a different
   /// case: see [isSubscriberDeviceNotFound]. A gateway 404 such as
   /// "Requested function was not found" does not match.
+  /// True when update-device refused a new FCM token because another device
+  /// in the project already has it: HTTP 409 with code `device_token_exists`.
+  bool get isDeviceTokenExists =>
+      statusCode == 409 && code == 'device_token_exists';
+
   bool get isDeviceNotFound {
     if (statusCode != 404) return false;
     if (code == 'device_not_found') return true;

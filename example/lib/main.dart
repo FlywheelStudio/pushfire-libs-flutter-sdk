@@ -1,8 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:pushfire_sdk/pushfire_sdk.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'firebase_options.dart';
 import 'dart:async';
+
+const pushFireConfig = PushFireConfig(
+  // Your project's public key (pf_pk_...). Never a secret key (pf_sk_...).
+  apiKey: 'pf_pk_YOUR_PUBLIC_KEY',
+  enableLogging: true, // Enable for debugging
+  timeoutSeconds: 30,
+  requestNotificationPermission: true,
+);
+
+/// Reports `delivered` for a push received while the app is in the
+/// background. The SDK never registers a background handler itself.
+@pragma('vm:entry-point')
+Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await PushFireSDK.handleBackgroundMessage(message, pushFireConfig);
+}
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -11,18 +28,10 @@ void main() async {
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
+  FirebaseMessaging.onBackgroundMessage(firebaseBackgroundHandler);
   // Initialize PushFire SDK
   try {
-    await PushFireSDK.initialize(
-      PushFireConfig(
-        // Your project's public key (pf_pk_...). Never a secret key (pf_sk_...).
-        apiKey: 'pf_pk_YOUR_PUBLIC_KEY',
-        enableLogging: true, // Enable for debugging
-        timeoutSeconds: 30,
-        // TEMP (device happy-path test): standard prompt to fetch a real token
-        requestNotificationPermission: true,
-      ),
-    );
+    await PushFireSDK.initialize(pushFireConfig);
     print('PushFire SDK initialized successfully');
   } catch (e) {
     print('Failed to initialize PushFire SDK: $e');
@@ -68,12 +77,30 @@ class _PushFireExampleState extends State<PushFireExample> {
   late StreamSubscription _subscriberLoginSubscription;
   late StreamSubscription _subscriberLogoutSubscription;
   late StreamSubscription _fcmSubscription;
+  late StreamSubscription _notificationOpenedSubscription;
+
+  /// Name the tag by its tag key (for example paid_plan) instead of its ID.
+  bool _useTagKey = true;
+
+  /// The link of the last tapped notification.
+  String? _lastLink;
 
   @override
   void initState() {
     super.initState();
     _setupEventListeners();
     _loadCurrentData();
+  }
+
+  /// The SDK does not open the link. A real app routes it here.
+  void _showOpened(PushFireNotificationOpened opened) {
+    setState(() {
+      _lastLink = opened.link;
+      _status = opened.link == null
+          ? 'Notification opened (no link)'
+          : 'Notification opened: ${opened.link}';
+    });
+    print('Notification opened: link=${opened.link} data=${opened.data}');
   }
 
   void _setupEventListeners() {
@@ -111,6 +138,11 @@ class _PushFireExampleState extends State<PushFireExample> {
         print('Subscriber logged out');
       },
     );
+
+    // Every tap, the one that started the app included (the SDK keeps it
+    // for the first listener)
+    _notificationOpenedSubscription =
+        PushFireSDK.instance.onNotificationOpened.listen(_showOpened);
 
     // Listen to FCM token refresh events
     _fcmSubscription = PushFireSDK.instance.onFcmTokenRefresh.listen(
@@ -243,13 +275,18 @@ class _PushFireExampleState extends State<PushFireExample> {
         _status = 'Adding tag...';
       });
 
-      final tag = await PushFireSDK.instance.addTag(
-        _tagIdController.text,
-        _tagValueController.text,
-      );
+      final tag = _useTagKey
+          ? await PushFireSDK.instance.addTagByKey(
+              _tagIdController.text,
+              _tagValueController.text,
+            )
+          : await PushFireSDK.instance.addTag(
+              _tagIdController.text,
+              _tagValueController.text,
+            );
 
       setState(() {
-        _status = 'Tag added: ${tag?.tagId} = ${tag?.value}';
+        _status = 'Tag added: ${tag?.tagKey ?? tag?.tagId} = ${tag?.value}';
       });
 
       _tagIdController.clear();
@@ -281,7 +318,11 @@ class _PushFireExampleState extends State<PushFireExample> {
         _status = 'Removing tag...';
       });
 
-      await PushFireSDK.instance.removeTag(_tagIdController.text);
+      if (_useTagKey) {
+        await PushFireSDK.instance.removeTagByKey(_tagIdController.text);
+      } else {
+        await PushFireSDK.instance.removeTag(_tagIdController.text);
+      }
 
       setState(() {
         _status = 'Tag removed: ${_tagIdController.text}';
@@ -381,6 +422,7 @@ class _PushFireExampleState extends State<PushFireExample> {
     _subscriberLoginSubscription.cancel();
     _subscriberLogoutSubscription.cancel();
     _fcmSubscription.cancel();
+    _notificationOpenedSubscription.cancel();
 
     _externalIdController.dispose();
     _nameController.dispose();
@@ -420,6 +462,7 @@ class _PushFireExampleState extends State<PushFireExample> {
                     Text(_status),
                     SizedBox(height: 8),
                     Text('SDK Initialized: ${PushFireSDK.isInitialized}'),
+                    if (_lastLink != null) Text('Last push link: $_lastLink'),
                   ],
                 ),
               ),
@@ -558,10 +601,15 @@ class _PushFireExampleState extends State<PushFireExample> {
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                     SizedBox(height: 16),
+                    SwitchListTile(
+                      title: Text('Use tag key'),
+                      value: _useTagKey,
+                      onChanged: (value) => setState(() => _useTagKey = value),
+                    ),
                     TextField(
                       controller: _tagIdController,
                       decoration: InputDecoration(
-                        labelText: 'Tag ID',
+                        labelText: _useTagKey ? 'Tag key' : 'Tag ID',
                         border: OutlineInputBorder(),
                       ),
                     ),
