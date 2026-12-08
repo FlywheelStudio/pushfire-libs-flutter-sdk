@@ -1,12 +1,14 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:pushfire_sdk/src/exceptions/pushfire_exceptions.dart';
 import 'package:pushfire_sdk/src/models/subscriber.dart';
 import 'package:pushfire_sdk/src/services/device_service.dart';
 import 'package:pushfire_sdk/src/services/subscriber_service.dart';
 import 'package:pushfire_sdk/src/storage/identity_hash_store.dart';
+import 'package:pushfire_sdk/src/utils/logger.dart';
 
 import '../support/test_server.dart';
 
@@ -99,9 +101,8 @@ void main() {
   test('a repeated 409 in the same session does not loop', () async {
     wire();
     conflictOnUpdate();
-    // The detach is refused, so the first attempt keeps the old device.
-    server.script(
-        'logout-subscriber', apiError(401, 'identity_verification_required'));
+    // register-device fails, so the first attempt keeps the old device.
+    server.script('register-device', apiError(500, 'internal_error'));
     await expectLater(
         devices.registerDevice(), throwsA(isA<PushFireApiException>()));
     expect(server.callsTo('register-device'), hasLength(1));
@@ -112,12 +113,8 @@ void main() {
         throwsA(isA<PushFireApiException>().having(
             (e) => e.isDeviceTokenExists, 'device_token_exists', true)));
 
-    expect(server.endpoints, [
-      'update-device',
-      'register-device',
-      'logout-subscriber',
-      'update-device',
-    ]);
+    expect(server.endpoints,
+        ['update-device', 'register-device', 'update-device']);
     expect(await devices.getDeviceId(), 'dev-old');
   });
 
@@ -138,19 +135,61 @@ void main() {
       expect(detached, 0);
     });
 
-    test('a refused detach (401) keeps the old device and logs in nobody',
-        () async {
+    test(
+        'identity verification refuses the detach (401): use the device, '
+        'stay anonymous, warn once, no retry', () async {
+      PushFireLogger.initialize(enableLogging: true);
+      final warnings = <String>[];
+      final sub = Logger('PushFireSDK')
+          .onRecord
+          .where((r) => r.level == Level.WARNING)
+          .listen((r) => warnings.add(r.message));
+      addTearDown(sub.cancel);
       wire();
       conflictOnUpdate();
       server.script(
           'logout-subscriber', apiError(401, 'identity_verification_required'));
 
-      await expectLater(
-          devices.registerDevice(), throwsA(isA<PushFireApiException>()));
+      final device = await devices.registerDevice();
 
-      expect(await devices.getDeviceId(), 'dev-old');
+      expect(server.endpoints,
+          ['update-device', 'register-device', 'logout-subscriber']);
+      expect(device.id, 'dev-other');
+      expect(await devices.getDeviceId(), 'dev-other');
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('pushfire_fcm_token'), 'old-token');
+      expect(prefs.getString('pushfire_fcm_token'), 'new-token');
+      expect(server.callsTo('login-subscriber'), isEmpty);
+      expect(await subscribers.getSubscriberId(), isNull,
+          reason: 'the SDK must not store the other subscriber');
+      expect(detached, 0);
+      expect(warnings.where((m) => m.contains('stays linked')), hasLength(1));
+
+      // The next registration keeps the adopted device: no second detach.
+      await devices.registerDevice();
+      expect(server.callsTo('logout-subscriber'), hasLength(1));
+      expect(server.callsTo('register-device'), hasLength(1));
+      expect(await devices.getDeviceId(), 'dev-other');
+
+      // A later login with a hash goes to the adopted device.
+      await subscribers.loginSubscriber(
+          externalId: 'user-1', identityHash: _hash);
+      final login = server.callsTo('login-subscriber').single;
+      expect(login.data['deviceId'], 'dev-other');
+      expect(login.identityHash, _hash);
+      expect(await subscribers.getSubscriberId(), 'sub-1');
+      expect(warnings.where((m) => m.contains('stays linked')), hasLength(1));
+    });
+
+    test('a detach that fails for another reason (503) also uses the device',
+        () async {
+      wire();
+      conflictOnUpdate();
+      server.script('logout-subscriber', apiError(503, 'unavailable'));
+
+      final device = await devices.registerDevice();
+
+      expect(device.id, 'dev-other');
+      expect(server.callsTo('logout-subscriber'), hasLength(1));
       expect(server.callsTo('login-subscriber'), isEmpty);
       expect(await subscribers.getSubscriberId(), isNull);
     });
@@ -226,17 +265,19 @@ void main() {
       expect(server.callsTo('login-subscriber').single.identityHash, isNull);
     });
 
-    test('a failed re-login keeps the old device and the session', () async {
+    test('a failed re-login keeps the device and the local session, no retry',
+        () async {
       wire(subscriber: loggedIn);
       await storeHash();
       conflictOnUpdate();
       server.script('login-subscriber', apiError(503, 'unavailable'));
 
-      await expectLater(
-          devices.registerDevice(), throwsA(isA<PushFireApiException>()));
+      final device = await devices.registerDevice();
 
-      expect(await devices.getDeviceId(), 'dev-old');
+      expect(device.id, 'dev-other');
+      expect(await devices.getDeviceId(), 'dev-other');
       expect(await subscribers.getSubscriberId(), 'sub-1');
+      expect(server.callsTo('login-subscriber'), hasLength(1));
       expect(detached, 0);
     });
 
@@ -247,15 +288,49 @@ void main() {
       await storeHash();
       conflictOnUpdate();
       server.script(
-          'logout-subscriber', apiError(401, 'identity_verification_failed'));
+          'logout-subscriber', apiError(401, 'identity_verification_required'));
+      PushFireLogger.initialize(enableLogging: true);
+      final warnings = <String>[];
+      final sub = Logger('PushFireSDK')
+          .onRecord
+          .where((r) => r.level == Level.WARNING)
+          .listen((r) => warnings.add(r.message));
+      addTearDown(sub.cancel);
 
-      await expectLater(
-          devices.registerDevice(), throwsA(isA<PushFireApiException>()));
+      final device = await devices.registerDevice();
+
+      expect(server.endpoints,
+          ['update-device', 'register-device', 'logout-subscriber']);
+      expect(server.callsTo('login-subscriber'), isEmpty);
+      expect(device.id, 'dev-other');
+      expect(await devices.getDeviceId(), 'dev-other');
+      expect(await subscribers.getSubscriberId(), 'sub-1');
+      expect(warnings.where((m) => m.contains('stays linked')), hasLength(1));
+
+      // No retry: the next registration sends no detach and no login.
+      await devices.registerDevice();
+      expect(server.callsTo('logout-subscriber'), hasLength(1));
+      expect(server.callsTo('login-subscriber'), isEmpty);
+    });
+
+    test('a logout during the detach wins: no login again', () async {
+      wire(subscriber: loggedIn);
+      await storeHash();
+      conflictOnUpdate();
+      final gate = server.hold('logout-subscriber');
+
+      final registration = devices.registerDevice();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final logout = subscribers.logoutSubscriber();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      gate.complete();
+      await registration;
+      await logout;
 
       expect(server.callsTo('login-subscriber'), isEmpty);
-      expect(await devices.getDeviceId(), 'dev-old');
-      expect(await subscribers.getSubscriberId(), 'sub-1');
-    });
+      expect(await subscribers.getSubscriberId(), isNull);
+      expect(await devices.getDeviceId(), 'dev-other');
+    }, timeout: const Timeout(Duration(seconds: 5)));
 
     test('a login waiting on the recovery runs after it, without deadlock',
         () async {

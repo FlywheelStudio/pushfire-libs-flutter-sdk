@@ -526,7 +526,8 @@ class PushFireSDK {
   /// }
   /// ```
   ///
-  /// Android runs the handler for PushFire pushes. iOS runs it only for a
+  /// Android runs the handler for PushFire pushes when the app is not in the
+  /// foreground, but not after the user force-stops the app. iOS runs it only for a
   /// push with `content-available`, which PushFire does not set, so delivery
   /// on iOS needs a Notification Service Extension (see the README). Never
   /// throws. Does nothing on web.

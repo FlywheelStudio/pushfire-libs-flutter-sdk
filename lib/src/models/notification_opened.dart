@@ -5,7 +5,7 @@ import 'package:firebase_messaging/firebase_messaging.dart' show RemoteMessage;
 /// The SDK does not open [link]. The app decides what to do with it: its
 /// router, `url_launcher`, or ULink.
 class PushFireNotificationOpened {
-  /// The FCM data key that carries the push link (backend decision 049).
+  /// The FCM data key that carries the push link (backend decision 051).
   static const String linkKey = 'link';
 
   /// The FCM data key that carries the PushFire message ID.

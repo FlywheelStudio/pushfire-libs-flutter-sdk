@@ -7,7 +7,7 @@ import '../utils/logger.dart';
 import 'message_analytics_service.dart';
 
 /// Connects the FirebaseMessaging message streams to the app and to push
-/// analytics (issues #22 and push receipts, backend decision 049).
+/// analytics (issue #22 and backend decision 051; push receipts, backend decision 049).
 ///
 /// - A tap while the app runs in the background ([onMessageOpenedApp]):
 ///   report `opened` and emit [onNotificationOpened].

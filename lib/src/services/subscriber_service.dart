@@ -142,6 +142,20 @@ class SubscriberService {
       // this login and clear it. Wait for it (issue #23).
       await _deviceService.waitForRegistration();
 
+      // A logout the server has not confirmed means the device still belongs
+      // to the old subscriber. Send it once before the login, so the old
+      // subscriber leaves the device first. When it fails again, the login
+      // goes on and the pending logout is dropped below.
+      final pending = await _readPendingLogout();
+      if (pending != null) {
+        try {
+          await _sendPendingLogout(pending);
+        } catch (e) {
+          PushFireLogger.warning(
+              'Pending logout failed again before the login', e);
+        }
+      }
+
       // Get device ID
       final storedDeviceId = await _deviceService.getDeviceId();
       if (storedDeviceId == null) {
@@ -426,6 +440,16 @@ class SubscriberService {
       return;
     }
     try {
+      await _sendPendingLogout(pending);
+    } catch (e) {
+      PushFireLogger.warning('Pending logout failed again - retrying later', e);
+    }
+  }
+
+  /// Send [pending]. Deletes it on success, on `subscriber_device_not_found`
+  /// and on a final error. Throws, and keeps it, on an error a retry can fix.
+  Future<void> _sendPendingLogout(_PendingLogout pending) async {
+    try {
       await _apiClient.post(
           'logout-subscriber',
           {
@@ -437,11 +461,7 @@ class SubscriberService {
           identityHash: pending.hash);
       PushFireLogger.info('Pending logout confirmed by the server');
     } catch (e) {
-      if (isRetryableLogoutError(e)) {
-        PushFireLogger.warning(
-            'Pending logout failed again - retrying later', e);
-        return;
-      }
+      if (isRetryableLogoutError(e)) rethrow;
       PushFireLogger.warning('Pending logout ended: $e');
     }
     await _deletePendingLogout();
@@ -483,31 +503,35 @@ class SubscriberService {
     }
   }
 
-  /// Decision 006 (409 `device_token_exists`, option A). [deviceId] already
-  /// has this device's new FCM token, and belongs to [subscriberId]. Returns
-  /// true when the SDK may use that device. Never throws.
+  /// The subscriber step of a 409 `device_token_exists` recovery (decision
+  /// 006). The SDK already uses [deviceId], which has this device's new FCM
+  /// token and belongs to [subscriberId]. Never throws; the caller keeps
+  /// [deviceId] whatever this step does, and does not retry it.
   ///
-  /// - [subscriberId] is not the cached subscriber: send logout-subscriber
-  ///   for [deviceId] with no identity hash, so the device moves to a new
-  ///   anonymous subscriber. The SDK never takes over that subscriber. The
-  ///   stored hash belongs to the local external ID, not to [subscriberId],
-  ///   so sending it would fail. When the server refuses (for example 401
-  ///   because identity verification is on and that subscriber has an
-  ///   external ID), return false. A locally anonymous device always takes
-  ///   this step: anonymous subscribers belong to one device, so the other
-  ///   device's subscriber is never this device's own.
-  /// - A subscriber is logged in locally: log it in again on [deviceId] with
-  ///   the identity hash bound to its external ID (decision 002). The body
-  ///   carries the cached name, email and phone, because login-subscriber
-  ///   overwrites them with the values it gets.
+  /// - [subscriberId] is the cached subscriber: log it in again, as below.
+  /// - Otherwise detach [subscriberId] first: logout-subscriber for
+  ///   [deviceId] with no identity hash. The stored hash belongs to the local
+  ///   external ID, not to [subscriberId], so sending it would fail.
+  ///   `subscriber_device_not_found` counts as detached. Any other error
+  ///   (for example 401 `identity_verification_required` when verification is
+  ///   on and that subscriber has an external ID, backend decision 052) ends
+  ///   the step with one warning: no login, nothing stored. The server keeps
+  ///   the device on [subscriberId] until a login with a hash or a logout by
+  ///   the app's server.
+  /// - Locally anonymous: done. The SDK never takes over [subscriberId].
+  /// - Logged in locally: log in again on [deviceId] with the identity hash
+  ///   bound to the cached external ID (decision 002) and the cached name,
+  ///   email and phone, because login-subscriber overwrites them. Skipped
+  ///   when a login or logout ran during the step.
   ///
   /// Never logs in on a device that another subscriber still has: the login
-  /// RPC would delete that subscriber or change its external ID.
+  /// RPC would delete that subscriber or write this external ID onto it.
   ///
   /// Runs inside a registration, so it takes no session lock and does not
   /// wait for the registration.
-  Future<bool> adoptDeviceOwningToken(
+  Future<void> adoptDeviceOwningToken(
       String deviceId, String? subscriberId) async {
+    final generation = _generation;
     try {
       final cached = await getCurrentSubscriber();
       if (subscriberId != null && subscriberId != cached?.id) {
@@ -517,15 +541,24 @@ class SubscriberService {
           });
           PushFireLogger.info(
               'Detached device $deviceId from subscriber $subscriberId');
-        } on PushFireApiException catch (e) {
-          if (!e.isSubscriberDeviceNotFound) {
+        } catch (e) {
+          if (!(e is PushFireApiException && e.isSubscriberDeviceNotFound)) {
             PushFireLogger.warning(
-                'Could not detach device $deviceId from its subscriber', e);
-            return false;
+                'Device $deviceId stays linked to subscriber $subscriberId: '
+                'the detach failed. The SDK uses the device and does not log '
+                'in on it, because the login would delete or rename that '
+                'subscriber. A login with an identity hash moves the device.',
+                e);
+            return;
           }
         }
       }
-      if (cached == null) return true;
+      if (cached == null) return;
+      if (_generation != generation) {
+        PushFireLogger.info('A login or logout ran during the token recovery '
+            '- not logging in again');
+        return;
+      }
 
       final hash = await _identityHashStore.hashFor(cached.externalId);
       final response = await _apiClient.post(
@@ -541,13 +574,16 @@ class SubscriberService {
           },
           identityHash: hash);
       final newId = _idFrom(response);
-      if (newId == null) return false;
+      if (newId == null) {
+        PushFireLogger.warning('Login on device $deviceId returned no id');
+        return;
+      }
+      if (_generation != generation) return;
       await storeSubscriberData(cached.copyWith(id: newId, deviceId: deviceId));
       PushFireLogger.info('Subscriber logged in again on device $deviceId');
-      return true;
     } catch (e) {
-      PushFireLogger.warning('Could not move the subscriber to the device', e);
-      return false;
+      PushFireLogger.warning(
+          'Could not move the subscriber to device $deviceId', e);
     }
   }
 

@@ -247,16 +247,54 @@ void main() {
       expect(await subscribers.pendingLogout(), isNull);
     });
 
-    test('a later login drops the pending logout', () async {
+    test('a later login sends the pending logout first, then logs in',
+        () async {
       seed(subscriber: loggedIn);
       wire();
       server.script('logout-subscriber', apiError(503, 'unavailable'));
       await expectLater(subscribers.logoutSubscriber(), throwsA(anything));
 
       await subscribers.loginSubscriber(externalId: 'user-2');
+
+      expect(
+          server.endpoints.skip(1), ['logout-subscriber', 'login-subscriber'],
+          reason: 'login-subscriber on a device that the old subscriber '
+              'still has deletes or renames that subscriber');
+      expect(server.callsTo('logout-subscriber').last.data,
+          {'deviceId': 'dev-1', 'subscriberId': 'sub-1'});
       expect(await subscribers.pendingLogout(), isNull);
       await subscribers.retryPendingLogout();
-      expect(server.callsTo('logout-subscriber'), hasLength(1));
+      expect(server.callsTo('logout-subscriber'), hasLength(2));
+    }, timeout: const Timeout(Duration(seconds: 5)));
+
+    test('a login goes on when the pending logout still fails', () async {
+      seed(subscriber: loggedIn);
+      wire();
+      server.script('logout-subscriber', apiError(503, 'unavailable'));
+      await expectLater(subscribers.logoutSubscriber(), throwsA(anything));
+      server.script('logout-subscriber', apiError(503, 'unavailable'));
+
+      await subscribers.loginSubscriber(externalId: 'user-2');
+
+      expect(
+          server.endpoints.skip(1), ['logout-subscriber', 'login-subscriber']);
+      expect(await subscribers.pendingLogout(), isNull);
+      expect(await subscribers.getSubscriberId(), 'sub-1');
+    }, timeout: const Timeout(Duration(seconds: 5)));
+
+    test('a login goes on when the pending logout is refused for good',
+        () async {
+      seed(subscriber: loggedIn);
+      wire();
+      server.script('logout-subscriber', apiError(503, 'unavailable'));
+      await expectLater(subscribers.logoutSubscriber(), throwsA(anything));
+      server.script(
+          'logout-subscriber', apiError(401, 'identity_verification_failed'));
+
+      await subscribers.loginSubscriber(externalId: 'user-2');
+
+      expect(server.callsTo('login-subscriber'), hasLength(1));
+      expect(await subscribers.pendingLogout(), isNull);
     });
 
     test('a register reply that names the old subscriber sends it again',

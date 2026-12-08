@@ -87,11 +87,11 @@ class DeviceService {
   int Function()? sessionGeneration;
 
   /// Called when update-device answers 409 `device_token_exists` and
-  /// register-device returned the device that already has the token. Returns
-  /// true when the SDK may use that device. [SubscriberService] detaches a
-  /// foreign subscriber and logs the local subscriber in again first
-  /// (decision 006). It must not wait for a registration: it runs inside one.
-  Future<bool> Function(String deviceId, String? subscriberId)?
+  /// register-device returned the device that already has the token. The SDK
+  /// uses that device whatever this does. [SubscriberService] detaches a
+  /// foreign subscriber and logs the local subscriber in again (decision
+  /// 006). It must not wait for a registration: it runs inside one.
+  Future<void> Function(String deviceId, String? subscriberId)?
       onTokenOwnedByAnotherDevice;
 
   /// FCM tokens for which this session already tried the 409 recovery. One
@@ -314,11 +314,12 @@ class DeviceService {
 
   /// Update-device answered 409 `device_token_exists`: another device row in
   /// the project has the new FCM token (decision 006, option A). Register the
-  /// token, which returns that device and its subscriber, and use that device
-  /// when [onTokenOwnedByAnotherDevice] allows it.
+  /// token, which returns that device and its subscriber, use that device,
+  /// and let [onTokenOwnedByAnotherDevice] move the subscriber.
   ///
-  /// One attempt per token per session. When the attempt is refused or
-  /// fails, [original] is rethrown and the stored device id stays as it was.
+  /// One attempt per token per session. When register-device fails, its
+  /// error is thrown and the stored device id stays as it was. A failure in
+  /// the subscriber step only logs a warning and is not retried.
   Future<Device> _adoptDeviceOwningToken(
       Device device, PushFireApiException original) async {
     if (!_tokenConflictAttempts.add(device.fcmToken)) {
@@ -329,33 +330,19 @@ class DeviceService {
     }
     PushFireLogger.warning('Another device already has this FCM token - '
         'registering the token to use that device');
-    final generation = sessionGeneration?.call() ?? 0;
     final registered = await _postRegisterDevice(device);
     final deviceId = registered.device.id!;
+    PushFireLogger.info('Using device $deviceId, which has this FCM token');
 
-    var allowed = true;
     final resolve = onTokenOwnedByAnotherDevice;
     if (resolve != null) {
       try {
-        allowed = await resolve(deviceId, registered.subscriberId);
+        await resolve(deviceId, registered.subscriberId);
       } catch (e) {
         PushFireLogger.warning(
-            'Could not move the session to device $deviceId', e);
-        allowed = false;
+            'Could not move the subscriber to device $deviceId', e);
       }
     }
-    if (!allowed) {
-      PushFireLogger.warning(
-          'Not using device $deviceId - keeping the stored device');
-      throw original;
-    }
-    if ((sessionGeneration?.call() ?? 0) != generation) {
-      PushFireLogger.warning(
-          'A login or logout ran during the token recovery - keeping the '
-          'stored device');
-      throw original;
-    }
-    PushFireLogger.info('Using device $deviceId, which has this FCM token');
     return registered.device;
   }
 
