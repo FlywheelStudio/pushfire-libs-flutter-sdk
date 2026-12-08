@@ -1,6 +1,6 @@
 # 004 - Tag calls accept a tag key
 
-Status: Accepted (Erik, 2026-12-06). Applies to every PushFire SDK. Not built in this SDK yet.
+Status: Accepted (Erik, 2026-12-06). Applies to every PushFire SDK. Built in this SDK in 0.7.0.
 
 ## Context
 
@@ -15,12 +15,14 @@ Every SDK accepts a `tagKey` in its tag calls.
 
 ## Status in this SDK
 
-Version 0.6.0 does not do this yet. `addTag(tagId, value)`, `updateTag(tagId, value)`,
-`removeTag(tagId)` and the batch methods take a tag id, and `TagService` sends only `tagId`.
-Adding tag-key calls is in the backlog in [STATE.md](../STATE.md). The method names are open. The
-Android beta uses `addTagByKey`, `updateTagByKey` and `removeTagByKey`.
+Version 0.7.0 adds `addTagByKey(tagKey, value)`, `updateTagByKey(tagKey, value)` and
+`removeTagByKey(tagKey)`, the names the Android beta uses. `TagService` sends `tagKey` and no
+`tagId`. The SDK refuses an empty key or one longer than 64 characters before any request. The
+API does not return the tag ID, so a `SubscriberTag` from a call by key has `tagKey` set and an
+empty `tagId`. See [features/tag-keys.md](../features/tag-keys.md).
 
 ## Consequences
 
-- Apps on 0.6.0 must pass the tag id.
-- When the tag-key calls ship, they are additive: the tag-id calls stay.
+- Apps on 0.6.0 and earlier must pass the tag id.
+- The tag-key calls are additive: the tag-id calls stay.
+- The bulk methods (`addTags`, `updateTags`, `removeTags`) take tag IDs only.

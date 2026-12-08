@@ -1,6 +1,6 @@
 # 002: The identity hash is stored with its external ID
 
-Date: 2026-12-03. Status: Proposed (review by Moh in the identity verification PR).
+Date: 2026-12-03. Status: Accepted (Erik, 2026-12-07).
 
 ## Context
 

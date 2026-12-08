@@ -18,9 +18,9 @@ subscriber session and tags. No backend of its own.
 - `lib/pushfire_sdk.dart` - public facade
 - `lib/src/pushfire_sdk_impl.dart` - singleton, init, listeners (FCM refresh, app resume, auth)
 - `lib/src/api/` - HTTP client and API error parsing
-- `lib/src/services/` - device, subscriber, tag and workflow services
+- `lib/src/services/` - device, subscriber, tag, workflow, push analytics (`message_analytics_service.dart`) and notification tap (`notification_events_service.dart`) services
 - `lib/src/models/`, `lib/src/exceptions/`, `lib/src/utils/` - models, exceptions, logger
-- `test/` - unit tests (fakes and `MockClient`, no network)
+- `test/` - unit tests (fakes and `MockClient`, no network); `test/support/test_server.dart` is the shared fake API
 - `example/` - sample app
 
 ## Conventions

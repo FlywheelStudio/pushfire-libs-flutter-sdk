@@ -7,7 +7,7 @@ This file provides AI context for integrating PushFire SDK into Flutter applicat
 ## Package Information
 
 - **Package Name**: `pushfire_sdk`
-- **Version**: `^0.6.0`
+- **Version**: `^0.7.0`
 - **Pub.dev**: Not yet published (install from GitHub)
 - **Repository**: https://github.com/FlywheelStudio/pushfire_sdk
 
@@ -25,7 +25,7 @@ Add to `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  pushfire_sdk: ^0.6.0
+  pushfire_sdk: ^0.7.0
 ```
 
 ## Required Dependencies
@@ -48,6 +48,9 @@ Do NOT manually implement these - the SDK handles them internally:
 3. **FCM Token Management**: The SDK handles token refresh and device registration automatically
 4. **Identity hash storage**: Pass `identityHash` to `loginSubscriber`. The SDK stores it in secure storage, sends it as the `X-PushFire-Identity-Hash` header on subscriber and tag calls, and clears it on logout. Do NOT store or send it yourself
 5. **Device Recovery**: The SDK re-registers the device at least once every 24 hours, and re-registers and retries once when the server answers 404 `device_not_found`. If the device moved to another subscriber on the server (for example after an erase), the SDK clears the cached subscriber and emits `onSubscriberLoggedOut`; call `loginSubscriber()` again if needed
+6. **Session races and saved logouts**: Login and logout wait for a registration in flight. A logout that fails offline or with a 5xx is saved and sent again on start and on resume. A failed first registration is retried on resume
+7. **409 `device_token_exists`**: When another device already has the new FCM token, the SDK uses that device. It detaches a foreign subscriber first and logs the local subscriber in again with its stored identity hash. Do NOT handle this yourself
+8. **Push receipts**: The SDK reports `opened` for taps (`onMessageOpenedApp`, `getInitialNotification()`) and `delivered` for pushes received in the foreground. `403 feature_disabled` is normal: the SDK stops for the session and reports no error
 
 ## Initialization
 
@@ -191,7 +194,45 @@ await PushFireSDK.instance.updateTag('user_type', 'enterprise');
 
 // Remove tag
 await PushFireSDK.instance.removeTag('user_type');
+
+// By tag key (1 to 64 characters) instead of tag ID. The returned tag has
+// tagKey set and an empty tagId. Bulk calls take tag IDs only.
+await PushFireSDK.instance.addTagByKey('paid_plan', 'pro');
+await PushFireSDK.instance.updateTagByKey('paid_plan', 'team');
+await PushFireSDK.instance.removeTagByKey('paid_plan');
 ```
+
+### Notification Taps and the Push Link
+
+```dart
+// Tap while the app runs in the background. The SDK never opens the link.
+PushFireSDK.instance.onNotificationOpened.listen((opened) {
+  final String? link = opened.link; // FCM data key `link`
+  final Map<String, dynamic> data = opened.data;
+});
+
+// Tap that started the app. Replaces FirebaseMessaging.instance.getInitialMessage():
+// do NOT call both, Firebase returns that message only once.
+final PushFireNotificationOpened? initial =
+    await PushFireSDK.instance.getInitialNotification();
+
+// The app read the Firebase message itself: report the open.
+await PushFireSDK.instance.handleNotificationOpened(remoteMessage);
+```
+
+### Push Receipts in the Background
+
+```dart
+// The SDK never registers a background handler. Call it from yours.
+@pragma('vm:entry-point')
+Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
+  await Firebase.initializeApp();
+  await PushFireSDK.handleBackgroundMessage(message, pushFireConfig);
+}
+```
+
+iOS does not run Flutter code for a push to a closed app. Exact iOS delivery needs a Notification
+Service Extension that posts to `track-message-events` with `"origin": "extension"`.
 
 ### Event Streams
 

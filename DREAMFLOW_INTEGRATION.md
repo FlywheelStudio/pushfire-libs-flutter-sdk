@@ -90,7 +90,7 @@ Copy and use this prompt when building your app with Dreamflow:
 I want to add push notification functionality to my app using PushFire SDK.
 
 Please integrate PushFire SDK with these requirements:
-- Package: pushfire_sdk (version ^0.6.0)
+- Package: pushfire_sdk (version ^0.7.0)
 - Initialize the SDK in main.dart with my PushFire public API key (it starts with pf_pk_)
 - Set authProvider to AuthProvider.firebase (the SDK internally handles subscriber syncing)
 - Set enableLogging to true for debugging
@@ -114,6 +114,11 @@ IMPORTANT:
   hash from the PushFire Firebase extension, then call
   PushFireSDK.instance.loginSubscriber(externalId: user.uid, identityHash: hash).
   The SDK stores the hash and clears it on logout.
+- Push links: listen to PushFireSDK.instance.onNotificationOpened and call
+  PushFireSDK.instance.getInitialNotification() once at start. Each result has `link` (the push
+  link, may be null) and `data`. Open the link with the app's router. Do NOT also call
+  FirebaseMessaging.instance.getInitialMessage(): Firebase returns that message only once.
+- Do NOT build push open or delivery tracking: the SDK reports it to PushFire automatically
 ```
 
 #### 🔐 Supabase Auth Integration Prompt
@@ -123,7 +128,7 @@ If your app uses Supabase instead of Firebase:
 ```
 Add PushFire push notifications with Supabase authentication:
 
-- Package: pushfire_sdk: ^0.6.0
+- Package: pushfire_sdk: ^0.7.0
 - Set authProvider to AuthProvider.supabase (the SDK internally handles subscriber syncing)
 - Initialize after Supabase.initialize()
 - Identity verification: after sign-in, call a Supabase Edge Function that returns the user's
@@ -159,7 +164,7 @@ After Dreamflow generates the code, verify these key elements:
 
 ```yaml
 dependencies:
-  pushfire_sdk: ^0.6.0
+  pushfire_sdk: ^0.7.0
   firebase_core: ^3.14.0
   firebase_messaging: ^15.1.0
 ```
@@ -220,7 +225,7 @@ If you've already generated your app with Dreamflow and want to add PushFire aft
 
 ```yaml
 dependencies:
-  pushfire_sdk: ^0.6.0
+  pushfire_sdk: ^0.7.0
 ```
 
 #### Run dependency installation
@@ -349,6 +354,8 @@ If using Firebase Auth, sign in a user and verify:
 Log into your PushFire dashboard and confirm:
 - Device appears in registered devices
 - Subscriber shows up after login
+- After you tap a test push ("Send test" in the console), the message shows an open when push
+  analytics is on for your project
 
 ---
 

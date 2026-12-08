@@ -19,7 +19,7 @@ Add this to your package's `pubspec.yaml` file:
 
 ```yaml
 dependencies:
-  pushfire_sdk: ^0.6.0
+  pushfire_sdk: ^0.7.0
 ```
 
 Then run:
@@ -229,6 +229,12 @@ try {
 }
 ```
 
+The SDK clears the local session even when the logout call fails. When the failure is one a retry
+can fix (offline, timeout, `408`, `429`, `5xx`), the SDK keeps the logout and sends it again when
+the app starts, when it returns to the foreground, and when PushFire says the device still belongs
+to that subscriber. The device then stops getting the old user's pushes. A new login drops the
+saved logout.
+
 #### Check Subscriber Status
 
 ```dart
@@ -243,6 +249,19 @@ if (subscriber != null) {
 ```
 
 ### 3. Tag Management
+
+Each tag call names the tag by its ID (UUID) or by its tag key. The tag key is the readable key in
+the PushFire console, for example `paid_plan` (1 to 64 characters). Use the `...ByKey` methods
+with a key:
+
+```dart
+await PushFireSDK.instance.addTagByKey('paid_plan', 'pro');
+await PushFireSDK.instance.updateTagByKey('paid_plan', 'team');
+await PushFireSDK.instance.removeTagByKey('paid_plan');
+```
+
+A tag returned by a `...ByKey` call has `tagKey` set and an empty `tagId`. The bulk methods
+(`addTags`, `updateTags`, `removeTags`) take tag IDs.
 
 #### Add Tags
 
@@ -427,7 +446,34 @@ class _MyAppState extends State<MyApp> {
 }
 ```
 
-### 7. Error Handling
+### 7. Notification taps and the push link
+
+A push from PushFire can carry a link (the FCM data key `link`), for example `myapp://workout/42`
+or an `https` universal link. The SDK gives you the link and the data when the user taps the
+notification. It does not open the link: your app decides (router, `url_launcher`, ULink).
+
+```dart
+// A tap while the app runs in the background.
+PushFireSDK.instance.onNotificationOpened.listen((opened) {
+  final link = opened.link; // null when the push has no link
+  if (link != null) router.go(Uri.parse(link).path);
+  print(opened.data); // the full FCM data
+});
+
+// A tap that started the app. Call it once your router is ready.
+final initial = await PushFireSDK.instance.getInitialNotification();
+if (initial?.link != null) router.go(Uri.parse(initial!.link!).path);
+```
+
+`getInitialNotification()` replaces `FirebaseMessaging.instance.getInitialMessage()`. Firebase
+returns that message only once, so do not call both. The SDK returns the same value on every call.
+If your app reads the Firebase message itself, pass it to
+`PushFireSDK.instance.handleNotificationOpened(message)` so PushFire counts the open.
+
+Check it on a device with **Send test** in the PushFire console: put a link on the test push, tap
+the notification, and see the link in your listener.
+
+### 8. Error Handling
 
 The SDK provides specific exception types for different error scenarios:
 
@@ -450,7 +496,7 @@ try {
 }
 ```
 
-### 8. Advanced Usage
+### 9. Advanced Usage
 
 #### Reset SDK
 
@@ -664,6 +710,55 @@ The SDK automatically:
 - Detects permission changes made in the OS settings when the app returns to the foreground, and re-registers the device to sync the change to PushFire
 - Exposes `syncNotificationPermission()` to force that sync on demand, and `openNotificationSettings()` to deep-link the user into the settings app
 
+## Push analytics
+
+The SDK reports to PushFire when a push is delivered and when the user opens it. PushFire shows
+these numbers on broadcasts, workflow push nodes and API messages. The feature is per project
+(`feature.push_analytics`). PushFire turns it on per project. When it is off, the API answers
+`403 feature_disabled`. The SDK then stops sending for the rest of the session and reports no
+error.
+
+Every PushFire push carries a message ID in its data (`pf_mid`). The SDK ignores a push without it.
+
+| Event | When | App code |
+| --- | --- | --- |
+| `opened` | Tap while the app is in the background (`onMessageOpenedApp`) | None |
+| `opened` | Tap that started the app | Call `getInitialNotification()` (see above) |
+| `delivered` | Push received while the app is in the foreground (`onMessage`) | None |
+| `delivered` | Push received while the app is in the background, Android | Call `handleBackgroundMessage` from your background handler |
+| `delivered` | Push received while the app is in the background or closed, iOS | Needs a Notification Service Extension (see below) |
+
+```dart
+@pragma('vm:entry-point')
+Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
+  await Firebase.initializeApp();
+  await PushFireSDK.handleBackgroundMessage(message, pushFireConfig);
+}
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Firebase.initializeApp();
+  FirebaseMessaging.onBackgroundMessage(firebaseBackgroundHandler);
+  await PushFireSDK.initialize(pushFireConfig);
+  runApp(const MyApp());
+}
+```
+
+The SDK never registers a background handler itself, because Firebase keeps only one. Each
+background run is a new session, so a `403 feature_disabled` there drops the receipt silently.
+
+The SDK stores each receipt on the device first and sends the stored receipts in one request. A
+receipt recorded offline goes out on the next launch or resume. The store keeps at most 200
+receipts. The SDK also reports once per build whether the iOS app has a Notification Service
+Extension, so the PushFire console can show which delivery numbers are exact.
+
+**iOS limit.** iOS does not start the Flutter app for a push in the background or for a closed
+app. Only a Notification Service Extension runs then. PushFire sets `mutable-content: 1` on every
+push, so iOS runs an extension if the app has one. The extension reports the receipt with
+`POST track-message-events` and `"origin": "extension"`. The PushFire Swift extension helper is
+not released yet. Until then, iOS delivery for a closed app is an estimate (sent minus failed), and
+opens stay exact.
+
 ## Device Registration and Recovery
 
 The SDK keeps the device registered without app code:
@@ -672,6 +767,9 @@ The SDK keeps the device registered without app code:
 - **Device not found.** If PushFire answers `404` with code `device_not_found` (or a "device not found" message from an older backend) to `update-device`, `login-subscriber`, `logout-subscriber` or `setNotificationEnabled`, the SDK clears the stored device id, registers the device again with the current token, and retries the request once with the new id. It never retries more than once. After a failed recovery, it waits 30 seconds, doubling up to 1 hour, before it tries again.
 - **Subscriber removed on the server.** If `register-device` reports that this device now belongs to a different subscriber (for example after you erase the subscriber on the server), the SDK clears the cached subscriber and emits `onSubscriberLoggedOut`. It does not log the subscriber in again by itself. Call `loginSubscriber()` again if the user is still signed in.
 - **Logout after an erase.** If the server answers `subscriber_device_not_found`, the device is already detached from that subscriber. `logoutSubscriber()` clears the local session and does not throw.
+- **New token already on another device.** If `update-device` answers `409` with code `device_token_exists`, another device row in the project already has the new FCM token. The SDK registers the token and uses that device. If that device belongs to another subscriber, the SDK first detaches it with `logout-subscriber` and never takes that subscriber over. If a subscriber is logged in, the SDK then logs it in again on that device, with the identity hash stored for its external ID. The SDK uses the new device only when every step succeeds, and tries once per token per app session.
+- **Login during a registration.** `loginSubscriber()` and `logoutSubscriber()` wait for a registration in flight. The SDK ignores the subscriber in a `register-device` reply that was sent before the latest login or logout, so a late reply cannot log out a user who just logged in.
+- **First registration failed.** When the app returns to the foreground and no device is registered (for example the first `register-device` call failed offline), the SDK registers it then.
 
 `PushFireApiException.code` holds the server's stable error code (for example `device_not_found`). The SDK reads `errors[].code` and `errors[].message`, and falls back to the top-level `message` and `error` fields of older backends.
 
