@@ -11,8 +11,11 @@ import 'message_analytics_service.dart';
 ///
 /// - A tap while the app runs in the background ([onMessageOpenedApp]):
 ///   report `opened` and emit [onNotificationOpened].
-/// - A tap that started the app: [initialNotification] reads it on request,
-///   reports `opened` once, and returns the same value on every call.
+/// - A tap that started the app: [start] reads it once at initialize
+///   (decision 007), reports `opened` once, and emits it on
+///   [onNotificationOpened]. When nobody listens yet, the event waits for the
+///   first listener. [initialNotification] returns the same value on every
+///   call and sends no second receipt.
 /// - A push received while the app is in the foreground ([onMessage]):
 ///   report `delivered` (origin `app`).
 ///
@@ -24,6 +27,9 @@ class NotificationEventsService {
   final _opened = StreamController<PushFireNotificationOpened>.broadcast();
   final List<StreamSubscription<RemoteMessage>> _subscriptions = [];
   Future<PushFireNotificationOpened?>? _initial;
+
+  /// The cold-start tap, kept until the first listener subscribes.
+  PushFireNotificationOpened? _pendingInitial;
 
   NotificationEventsService(
     this._analytics, {
@@ -42,8 +48,20 @@ class NotificationEventsService {
     ));
   }
 
-  /// Taps on a notification while the app runs in the background.
-  Stream<PushFireNotificationOpened> get onNotificationOpened => _opened.stream;
+  /// Every notification tap: the one that started the app and each tap
+  /// while the app runs in the background.
+  ///
+  /// The cold-start tap goes to the first listener, also when it subscribes
+  /// after [start]. Later listeners get only later taps.
+  Stream<PushFireNotificationOpened> get onNotificationOpened =>
+      Stream<PushFireNotificationOpened>.multi((controller) {
+        final pending = _pendingInitial;
+        _pendingInitial = null;
+        if (pending != null) controller.add(pending);
+        final subscription = _opened.stream.listen(controller.add,
+            onError: controller.addError, onDone: controller.close);
+        controller.onCancel = subscription.cancel;
+      });
 
   void _handleOpened(RemoteMessage message) {
     unawaited(_analytics.recordOpened(message.data));
@@ -51,11 +69,23 @@ class NotificationEventsService {
     _opened.add(PushFireNotificationOpened.fromRemoteMessage(message));
   }
 
+  /// Read the tap that started the app, report `opened`, and emit it on
+  /// [onNotificationOpened] (decision 007). Called once by initialize.
+  Future<void> start() async {
+    final initial = await initialNotification();
+    if (initial == null || _opened.isClosed) return;
+    if (_opened.hasListener) {
+      _opened.add(initial);
+    } else {
+      _pendingInitial = initial;
+    }
+  }
+
   /// The notification whose tap started the app, or null.
   ///
-  /// FirebaseMessaging returns the initial message once. This reads it on the
-  /// first call, reports `opened`, and returns the same value on every later
-  /// call. The SDK never reads it on its own (decision 007).
+  /// FirebaseMessaging returns the initial message once. The SDK reads it at
+  /// initialize ([start]), reports `opened` once, and returns the same value
+  /// on every call.
   Future<PushFireNotificationOpened?> initialNotification() =>
       _initial ??= _readInitial();
 
@@ -86,6 +116,7 @@ class NotificationEventsService {
       subscription.cancel();
     }
     _subscriptions.clear();
+    _pendingInitial = null;
     _opened.close();
   }
 }

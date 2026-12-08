@@ -100,26 +100,73 @@ void main() {
     });
   });
 
-  group('tap that started the app (getInitialMessage)', () {
-    test('returns the link, reports opened once, same value every call',
+  group('tap that started the app (read at initialize, decision 007)', () {
+    test('start reads it once, reports opened, and emits it', () async {
+      initial = const RemoteMessage(
+          data: {'link': 'myapp://workout/42', 'pf_mid': _mid});
+      final received = <PushFireNotificationOpened>[];
+      final sub = events.onNotificationOpened.listen(received.add);
+
+      await events.start();
+      await settle();
+
+      expect(initialReads, 1);
+      expect(received.single.link, 'myapp://workout/42');
+      expect(sentEvents().single, containsPair('type', 'opened'));
+      expect(sentEvents().single['messageId'], _mid);
+      await sub.cancel();
+    });
+
+    test('getInitialNotification after start: same value, no second receipt',
         () async {
       initial = const RemoteMessage(
           data: {'link': 'myapp://workout/42', 'pf_mid': _mid});
 
+      await events.start();
       final first = await events.initialNotification();
       final second = await events.initialNotification();
+      await events.reportOpened(const RemoteMessage(
+          data: {'link': 'myapp://workout/42', 'pf_mid': _mid}));
       await settle();
 
       expect(first?.link, 'myapp://workout/42');
       expect(identical(first, second), isTrue);
       expect(initialReads, 1);
       expect(sentEvents(), hasLength(1));
-      expect(sentEvents().single['type'], 'opened');
+    });
+
+    test('a listener that subscribes after start still gets it, once',
+        () async {
+      initial = const RemoteMessage(
+          data: {'link': 'myapp://workout/42', 'pf_mid': _mid});
+      await events.start();
+      await settle();
+
+      final late = <PushFireNotificationOpened>[];
+      final sub = events.onNotificationOpened.listen(late.add);
+      await settle();
+      expect(late.single.link, 'myapp://workout/42');
+
+      // A second listener gets later taps only.
+      final second = <PushFireNotificationOpened>[];
+      final sub2 = events.onNotificationOpened.listen(second.add);
+      onOpened.add(const RemoteMessage(data: {'link': 'myapp://later'}));
+      await settle();
+      expect(second.map((e) => e.link), ['myapp://later']);
+      expect(late.map((e) => e.link), ['myapp://workout/42', 'myapp://later']);
+      await sub.cancel();
+      await sub2.cancel();
     });
 
     test('null when the app did not start from a tap', () async {
+      final received = <PushFireNotificationOpened>[];
+      final sub = events.onNotificationOpened.listen(received.add);
+      await events.start();
+      await settle();
       expect(await events.initialNotification(), isNull);
+      expect(received, isEmpty);
       expect(server.calls, isEmpty);
+      await sub.cancel();
     });
 
     test('a failing Firebase call gives null, not an error', () async {
@@ -130,6 +177,7 @@ void main() {
         onMessageOpenedApp: const Stream.empty(),
         getInitialMessage: () async => throw StateError('no Firebase'),
       );
+      await failing.start();
       expect(await failing.initialNotification(), isNull);
       failing.dispose();
     });

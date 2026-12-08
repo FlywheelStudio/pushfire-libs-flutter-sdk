@@ -297,13 +297,16 @@ class PushFireSDKImpl with WidgetsBindingObserver {
       onMessageOpenedApp: guarded(() => FirebaseMessaging.onMessageOpenedApp),
       getInitialMessage: () => FirebaseMessaging.instance.getInitialMessage(),
     );
+    // Read the tap that started the app now (decision 007), not when the app
+    // asks: every open counts.
+    unawaited(_notificationEvents.start());
     // A device that registers late (for example when the APNs token arrives
     // after initialize) still gets its capability report and its queue sent.
     _analyticsDeviceSubscription = _deviceRegisteredController.stream
         .listen((_) => unawaited(_messageAnalytics.flush()));
   }
 
-  /// Taps on a notification while the app runs in the background.
+  /// Every notification tap, the cold-start one included (decision 007).
   Stream<PushFireNotificationOpened> get onNotificationOpened =>
       _notificationEvents.onNotificationOpened;
 

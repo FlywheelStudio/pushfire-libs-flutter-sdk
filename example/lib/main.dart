@@ -90,15 +90,6 @@ class _PushFireExampleState extends State<PushFireExample> {
     super.initState();
     _setupEventListeners();
     _loadCurrentData();
-    _checkInitialNotification();
-  }
-
-  /// The tap that started the app. Use this instead of
-  /// FirebaseMessaging.instance.getInitialMessage(): Firebase returns that
-  /// message only once.
-  Future<void> _checkInitialNotification() async {
-    final initial = await PushFireSDK.instance.getInitialNotification();
-    if (initial != null) _showOpened(initial);
   }
 
   /// The SDK does not open the link. A real app routes it here.
@@ -148,7 +139,8 @@ class _PushFireExampleState extends State<PushFireExample> {
       },
     );
 
-    // Taps on a notification while the app runs in the background
+    // Every tap, the one that started the app included (the SDK keeps it
+    // for the first listener)
     _notificationOpenedSubscription =
         PushFireSDK.instance.onNotificationOpened.listen(_showOpened);
 
