@@ -256,6 +256,8 @@ class PushFireSDKImpl with WidgetsBindingObserver {
       PushFireLogger.warning('Device auto-registration failed', e);
       // Don't throw here - allow SDK to continue working
     }
+    // Send a logout that the server did not confirm in an earlier launch.
+    unawaited(_subscriberService.retryPendingLogout());
   }
 
   /// Set up FCM token refresh listener
@@ -347,34 +349,58 @@ class PushFireSDKImpl with WidgetsBindingObserver {
   /// Check permission status when app resumes
   /// This method is safe to call multiple times - it guards against overlapping executions
   Future<void> _checkPermissionStatusOnResume() async {
-    try {
-      PushFireLogger.info(
-          'App resumed - checking notification permission status');
-      final updatedDevice = await _guardedPermissionCheck();
-
-      if (updatedDevice != null) {
-        // Device was already re-registered by checkAndHandlePermissionStatusChange
-        // Just update the current device reference and emit event
-        _currentDevice = updatedDevice;
-        _deviceRegisteredController.add(updatedDevice);
-        PushFireLogger.info('Device updated after permission status change');
-      } else if (await _deviceService.getDeviceId() != null &&
-          await _deviceService.isRegistrationDue()) {
-        // An app can stay alive for days. Run the daily re-register on
-        // resume too, not only at start and on token refresh.
-        PushFireLogger.info('Daily device re-registration is due on resume');
-        final device = await _deviceService.registerDevice();
+    PushFireLogger.info(
+        'App resumed - checking notification permission status');
+    await runResumeChecks(
+      deviceService: _deviceService,
+      subscriberService: _subscriberService,
+      permissionCheck: _guardedPermissionCheck,
+      onDeviceRegistered: (device) {
         _currentDevice = device;
         _deviceRegisteredController.add(device);
+      },
+    );
+  }
+
+  /// The work done on each app resume. Extracted so it can be tested without
+  /// a live SDK singleton, which needs Firebase.
+  ///
+  /// 1. No device id stored (the first registration failed or had no token):
+  ///    register now instead of waiting for a cold start (issue #23).
+  ///    Otherwise sync a changed OS permission, then run the daily
+  ///    re-register when it is due (an app can stay alive for days).
+  /// 2. Send a logout that the server has not confirmed (issue #23).
+  /// 3. Optimal delivery session ping. It is throttled to one per 30 minutes,
+  ///    and a device call in step 1 counts as one, so a resume makes at most
+  ///    one device call.
+  ///
+  /// Never throws.
+  @visibleForTesting
+  static Future<void> runResumeChecks({
+    required DeviceService deviceService,
+    required SubscriberService subscriberService,
+    required Future<Device?> Function() permissionCheck,
+    required void Function(Device device) onDeviceRegistered,
+  }) async {
+    try {
+      Device? device;
+      if (await deviceService.getDeviceId() == null) {
+        PushFireLogger.info('No device registered yet - registering on resume');
+        device = await deviceService.registerDevice();
+      } else {
+        device = await permissionCheck();
+        if (device == null && await deviceService.isRegistrationDue()) {
+          PushFireLogger.info('Daily device re-registration is due on resume');
+          device = await deviceService.registerDevice();
+        }
       }
+      if (device != null) onDeviceRegistered(device);
     } catch (e) {
       PushFireLogger.warning(
           'Failed to check permission status on app resume', e);
     }
-    // Optimal delivery: give the backend an activity sample. The ping is
-    // throttled to one per 30 minutes, and a register-device or update-device
-    // call above counts as one, so a resume makes at most one device call.
-    await _deviceService.sessionPing();
+    await subscriberService.retryPendingLogout();
+    await deviceService.sessionPing();
   }
 
   /// Login subscriber

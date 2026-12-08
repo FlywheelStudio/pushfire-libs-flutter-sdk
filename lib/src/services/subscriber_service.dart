@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,19 +14,53 @@ class SubscriberService {
   final PushFireApiClient _apiClient;
   final DeviceService _deviceService;
   final IdentityHashStore _identityHashStore;
+  final SecureKeyValueStore _secureStore;
   static const String _subscriberIdKey = 'pushfire_subscriber_id';
   static const String _subscriberDataKey = 'pushfire_subscriber_data';
+
+  /// Secure storage key of a logout that the server has not confirmed. The
+  /// value is JSON: `{"deviceId", "subscriberId", "hash"}`. Secure storage,
+  /// because it can hold the identity hash (decision 003).
+  static const String pendingLogoutKey = 'pushfire_pending_logout';
 
   /// Called when the server no longer links this device to the cached
   /// subscriber, after the cached subscriber was cleared.
   void Function()? onSubscriberDetached;
 
+  /// Changes at the start and the end of each login and logout. A
+  /// register-device reply requested under an older generation says nothing
+  /// about the current session, so its subscriber id is ignored (issue #23).
+  int _generation = 0;
+
+  /// Runs login, logout and the pending-logout retry one at a time. Without
+  /// it, a retried logout for subscriber A could reach the server after a new
+  /// login of A and end that new session.
+  Future<void> _sessionLock = Future<void>.value();
+
+  /// The pending-logout retry in flight, if any.
+  Future<void>? _pendingLogoutRetry;
+
   SubscriberService(
     this._apiClient,
     this._deviceService, {
     IdentityHashStore? identityHashStore,
-  }) : _identityHashStore = identityHashStore ?? IdentityHashStore() {
+    SecureKeyValueStore? secureStore,
+  })  : _secureStore = secureStore ?? const FlutterSecureKeyValueStore(),
+        _identityHashStore =
+            identityHashStore ?? IdentityHashStore(secureStore) {
     _deviceService.onRegisteredSubscriber = _handleRegisteredSubscriber;
+    _deviceService.sessionGeneration = () => _generation;
+    _deviceService.onTokenOwnedByAnotherDevice = adoptDeviceOwningToken;
+  }
+
+  /// The current session generation. Exposed for tests.
+  int get generation => _generation;
+
+  /// Runs [action] after every earlier session action.
+  Future<T> _locked<T>(Future<T> Function() action) {
+    final result = _sessionLock.then((_) => action());
+    _sessionLock = result.then<void>((_) {}, onError: (_) {});
+    return result;
   }
 
   /// Compare the subscriber id that register-device returned with the cached
@@ -34,8 +69,30 @@ class SubscriberService {
   /// registered again, or another session logged out. The cached subscriber
   /// is then stale, so clear it. The SDK does not log in again by itself:
   /// that would recreate a subscriber that was erased on purpose.
-  Future<void> _handleRegisteredSubscriber(String? subscriberId) async {
+  ///
+  /// A reply to a request sent before the latest login or logout started
+  /// ([requestGeneration] is older) is ignored.
+  Future<void> _handleRegisteredSubscriber(
+      String? subscriberId, int requestGeneration) async {
     if (subscriberId == null) return;
+    if (requestGeneration != _generation) {
+      PushFireLogger.info('Ignoring the subscriber of a register-device reply '
+          'sent before the latest login or logout');
+      return;
+    }
+    final pending = await _readPendingLogout();
+    if (pending != null) {
+      if (pending.subscriberId == subscriberId) {
+        // The server still links the device to the subscriber whose logout
+        // failed. Send the logout again, off this registration: the retry
+        // takes the session lock, and a login holding it waits for this
+        // registration.
+        unawaited(retryPendingLogout());
+      } else {
+        // The device belongs to another subscriber now: the logout happened.
+        await _deletePendingLogout();
+      }
+    }
     final cachedId = await getSubscriberId();
     if (cachedId == null || cachedId == subscriberId) return;
     PushFireLogger.warning('Device now belongs to subscriber $subscriberId, '
@@ -57,9 +114,33 @@ class SubscriberService {
     Map<String, dynamic>? metadata,
     String? timezone,
     String? identityHash,
+  }) =>
+      _locked(() => _loginLocked(
+            externalId: externalId,
+            name: name,
+            email: email,
+            phone: phone,
+            metadata: metadata,
+            timezone: timezone,
+            identityHash: identityHash,
+          ));
+
+  Future<Subscriber> _loginLocked({
+    required String externalId,
+    String? name,
+    String? email,
+    String? phone,
+    Map<String, dynamic>? metadata,
+    String? timezone,
+    String? identityHash,
   }) async {
+    _generation++;
     try {
       PushFireLogger.info('Starting subscriber login: $externalId');
+
+      // A registration in flight could answer with the subscriber from before
+      // this login and clear it. Wait for it (issue #23).
+      await _deviceService.waitForRegistration();
 
       // Get device ID
       final storedDeviceId = await _deviceService.getDeviceId();
@@ -136,6 +217,9 @@ class SubscriberService {
         timezone: timezone == null || timezone.isEmpty ? null : timezone,
       );
 
+      // A new generation in the same step: a register-device reply sent
+      // during this login must not clear the session it stores now.
+      _generation++;
       // Store subscriber data
       await storeSubscriberData(subscriber);
       if (hash != null) {
@@ -144,6 +228,9 @@ class SubscriberService {
         // Drop a hash left by another user.
         await _identityHashStore.clearUnlessFor(externalId);
       }
+      // The device belongs to this subscriber now, so an older unconfirmed
+      // logout has nothing left to do.
+      await _deletePendingLogout();
 
       PushFireLogger.info('Subscriber login completed: $subscriberId');
       return subscriber;
@@ -155,6 +242,8 @@ class SubscriberService {
         'Subscriber login failed: $e',
         originalError: e,
       );
+    } finally {
+      _generation++;
     }
   }
 
@@ -201,9 +290,19 @@ class SubscriberService {
   }
 
   /// Logout current subscriber
-  Future<void> logoutSubscriber() async {
+  ///
+  /// Local data is cleared even when the server call fails, and the error
+  /// still reaches the caller. When the failure is one a retry can fix
+  /// (offline, timeout, 408, 429, 5xx), the SDK keeps the logout in secure
+  /// storage and sends it again on start, on resume, and when register-device
+  /// says the device still belongs to that subscriber (issue #23).
+  Future<void> logoutSubscriber() => _locked(_logoutLocked);
+
+  Future<void> _logoutLocked() async {
+    _generation++;
     try {
       PushFireLogger.info('Starting subscriber logout');
+      await _deviceService.waitForRegistration();
 
       // Get current subscriber and device
       final subscriber = await getCurrentSubscriber();
@@ -250,8 +349,19 @@ class SubscriberService {
                 'Re-registration after logout failed', recoveryError);
           }
         } else {
+          if (isRetryableLogoutError(e)) {
+            await _savePendingLogout(
+                _PendingLogout(deviceId, subscriber.id!, hash));
+          }
           rethrow;
         }
+      } catch (e) {
+        // A network error, a timeout or an unexpected error.
+        if (isRetryableLogoutError(e)) {
+          await _savePendingLogout(
+              _PendingLogout(deviceId, subscriber.id!, hash));
+        }
+        rethrow;
       }
 
       // Clear local data
@@ -273,7 +383,185 @@ class SubscriberService {
         'Subscriber logout failed: $e',
         originalError: e,
       );
+    } finally {
+      _generation++;
     }
+  }
+
+  /// True for a logout failure that a later retry can fix: no response
+  /// (network error, timeout), 408, 429 or 5xx. An identity error, another
+  /// 4xx or a 404 is final.
+  static bool isRetryableLogoutError(Object error) {
+    if (error is PushFireIdentityVerificationException) return false;
+    if (error is PushFireNetworkException) return true;
+    if (error is PushFireApiException) {
+      final status = error.statusCode;
+      if (status == null) return true;
+      return status >= 500 || status == 408 || status == 429;
+    }
+    return error is! PushFireException;
+  }
+
+  /// Send a stored logout again. Done on success, on
+  /// `subscriber_device_not_found`, and on a final error. Kept for the next
+  /// try on an error a retry can fix. Dropped when a subscriber is logged in
+  /// again. Never throws.
+  Future<void> retryPendingLogout() {
+    final running = _pendingLogoutRetry;
+    if (running != null) return running;
+    final retry = _locked(_retryPendingLogoutLocked)
+        .catchError((Object e) =>
+            PushFireLogger.warning('Pending logout retry failed', e))
+        .whenComplete(() => _pendingLogoutRetry = null);
+    _pendingLogoutRetry = retry;
+    return retry;
+  }
+
+  Future<void> _retryPendingLogoutLocked() async {
+    final pending = await _readPendingLogout();
+    if (pending == null) return;
+    if (await getSubscriberId() != null) {
+      // A login after the failed logout moved the device to a new session.
+      await _deletePendingLogout();
+      return;
+    }
+    try {
+      await _apiClient.post(
+          'logout-subscriber',
+          {
+            'data': {
+              'deviceId': pending.deviceId,
+              'subscriberId': pending.subscriberId,
+            },
+          },
+          identityHash: pending.hash);
+      PushFireLogger.info('Pending logout confirmed by the server');
+    } catch (e) {
+      if (isRetryableLogoutError(e)) {
+        PushFireLogger.warning(
+            'Pending logout failed again - retrying later', e);
+        return;
+      }
+      PushFireLogger.warning('Pending logout ended: $e');
+    }
+    await _deletePendingLogout();
+  }
+
+  /// The logout that the server has not confirmed, or null. Exposed for
+  /// tests.
+  Future<({String deviceId, String subscriberId})?> pendingLogout() async {
+    final pending = await _readPendingLogout();
+    return pending == null
+        ? null
+        : (deviceId: pending.deviceId, subscriberId: pending.subscriberId);
+  }
+
+  Future<_PendingLogout?> _readPendingLogout() async {
+    try {
+      final raw = await _secureStore.read(pendingLogoutKey);
+      return raw == null ? null : _PendingLogout.tryParse(raw);
+    } catch (e) {
+      PushFireLogger.warning('Could not read the pending logout', e);
+      return null;
+    }
+  }
+
+  Future<void> _savePendingLogout(_PendingLogout pending) async {
+    try {
+      await _secureStore.write(pendingLogoutKey, pending.encode());
+      PushFireLogger.info('Logout saved - the SDK sends it again later');
+    } catch (e) {
+      PushFireLogger.warning('Could not save the pending logout', e);
+    }
+  }
+
+  Future<void> _deletePendingLogout() async {
+    try {
+      await _secureStore.delete(pendingLogoutKey);
+    } catch (e) {
+      PushFireLogger.warning('Could not delete the pending logout', e);
+    }
+  }
+
+  /// Decision 006 (409 `device_token_exists`, option A). [deviceId] already
+  /// has this device's new FCM token, and belongs to [subscriberId]. Returns
+  /// true when the SDK may use that device. Never throws.
+  ///
+  /// - [subscriberId] is not the cached subscriber: send logout-subscriber
+  ///   for [deviceId] with no identity hash, so the device moves to a new
+  ///   anonymous subscriber. The SDK never takes over that subscriber. The
+  ///   stored hash belongs to the local external ID, not to [subscriberId],
+  ///   so sending it would fail. When the server refuses (for example 401
+  ///   because identity verification is on and that subscriber has an
+  ///   external ID), return false. A locally anonymous device always takes
+  ///   this step: anonymous subscribers belong to one device, so the other
+  ///   device's subscriber is never this device's own.
+  /// - A subscriber is logged in locally: log it in again on [deviceId] with
+  ///   the identity hash bound to its external ID (decision 002). The body
+  ///   carries the cached name, email and phone, because login-subscriber
+  ///   overwrites them with the values it gets.
+  ///
+  /// Never logs in on a device that another subscriber still has: the login
+  /// RPC would delete that subscriber or change its external ID.
+  ///
+  /// Runs inside a registration, so it takes no session lock and does not
+  /// wait for the registration.
+  Future<bool> adoptDeviceOwningToken(
+      String deviceId, String? subscriberId) async {
+    try {
+      final cached = await getCurrentSubscriber();
+      if (subscriberId != null && subscriberId != cached?.id) {
+        try {
+          await _apiClient.post('logout-subscriber', {
+            'data': {'deviceId': deviceId, 'subscriberId': subscriberId},
+          });
+          PushFireLogger.info(
+              'Detached device $deviceId from subscriber $subscriberId');
+        } on PushFireApiException catch (e) {
+          if (!e.isSubscriberDeviceNotFound) {
+            PushFireLogger.warning(
+                'Could not detach device $deviceId from its subscriber', e);
+            return false;
+          }
+        }
+      }
+      if (cached == null) return true;
+
+      final hash = await _identityHashStore.hashFor(cached.externalId);
+      final response = await _apiClient.post(
+          'login-subscriber',
+          {
+            'data': {
+              'deviceId': deviceId,
+              'externalId': cached.externalId,
+              if (cached.name != null) 'name': cached.name,
+              if (cached.email != null) 'email': cached.email,
+              if (cached.phone != null) 'phone': cached.phone,
+            },
+          },
+          identityHash: hash);
+      final newId = _idFrom(response);
+      if (newId == null) return false;
+      await storeSubscriberData(cached.copyWith(id: newId, deviceId: deviceId));
+      PushFireLogger.info('Subscriber logged in again on device $deviceId');
+      return true;
+    } catch (e) {
+      PushFireLogger.warning('Could not move the subscriber to the device', e);
+      return false;
+    }
+  }
+
+  static String? _idFrom(Map<String, dynamic> response) {
+    for (final key in const ['id', 'subscriberId']) {
+      if (response[key] is String) return response[key] as String;
+    }
+    final data = response['data'];
+    if (data is Map) {
+      for (final key in const ['id', 'subscriberId']) {
+        if (data[key] is String) return data[key] as String;
+      }
+    }
+    return null;
   }
 
   /// Get current subscriber from local storage
@@ -352,5 +640,35 @@ class SubscriberService {
   Future<String?> getSubscriberId() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(_subscriberIdKey);
+  }
+}
+
+class _PendingLogout {
+  final String deviceId;
+  final String subscriberId;
+  final String? hash;
+
+  const _PendingLogout(this.deviceId, this.subscriberId, this.hash);
+
+  String encode() => json.encode({
+        'deviceId': deviceId,
+        'subscriberId': subscriberId,
+        if (hash != null) 'hash': hash,
+      });
+
+  static _PendingLogout? tryParse(String raw) {
+    try {
+      final decoded = json.decode(raw);
+      if (decoded is Map &&
+          decoded['deviceId'] is String &&
+          decoded['subscriberId'] is String) {
+        final hash = decoded['hash'];
+        return _PendingLogout(decoded['deviceId'] as String,
+            decoded['subscriberId'] as String, hash is String ? hash : null);
+      }
+    } catch (_) {
+      // Unreadable entry: treat as none.
+    }
+    return null;
   }
 }
