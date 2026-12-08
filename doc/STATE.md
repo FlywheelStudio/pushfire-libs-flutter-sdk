@@ -16,8 +16,8 @@
 
 ## Open questions for Erik
 
-- Decision [007](decisions/007-initial-message-read-on-request.md) (the SDK reads the initial
-  message only on request) is Proposed.
+- None. Decision [007](decisions/007-sdk-reads-every-open.md) was accepted by Erik on
+  2026-12-08.
 
 ## Backlog
 

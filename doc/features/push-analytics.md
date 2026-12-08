@@ -3,14 +3,16 @@
 Version 0.7.0. Reports push `delivered` and `opened` receipts to PushFire (backend decision 049,
 `track-message-events`, live since backend v1.35.0, gated per project by `feature.push_analytics`)
 and passes taps with the push link to the app (issue #22, backend decision 051 / PR #253, not in production yet). SDK
-decision: [007](../decisions/007-initial-message-read-on-request.md) (initial message read on
-request). Ported from the uncommitted draft in the `flutter-push-analytics` worktree.
+decision: [007](../decisions/007-sdk-reads-every-open.md) (the SDK reads every open itself).
+ Ported from the uncommitted draft in the `flutter-push-analytics` worktree.
 
 ## What it does
 
 1. **Opened.** A tap while the app runs in the background (`FirebaseMessaging.onMessageOpenedApp`)
-   reports `opened` and emits `onNotificationOpened`. The tap that started the app is read by
-   `getInitialNotification()`, which reports `opened` once.
+   reports `opened` and emits `onNotificationOpened`. During `initialize()` the SDK reads the tap
+   that started the app, reports `opened` once, and emits it; the first listener gets it, also
+   when it subscribes later. `getInitialNotification()` returns the same value and sends no
+   second receipt.
 2. **Delivered.** A push received in the foreground (`FirebaseMessaging.onMessage`) reports
    `delivered`, origin `app`. `PushFireSDK.handleBackgroundMessage(message, config)` reports it
    from the app's own background handler.
@@ -23,7 +25,10 @@ request). Ported from the uncommitted draft in the `flutter-push-analytics` work
 
 - `lib/src/services/notification_events_service.dart`: `NotificationEventsService` takes the
   `onMessage` and `onMessageOpenedApp` streams and a `getInitialMessage` function, so tests run
-  with no Firebase. `initialNotification()` caches its future: one Firebase read, one `opened`.
+  with no Firebase. `start()` (called by `initialize()`) reads the initial message through `initialNotification()`,
+  which caches its future: one Firebase read, one `opened`. With no listener, the event waits in
+  `_pendingInitial`; `onNotificationOpened` is a `Stream.multi` that hands it to the first
+  listener, then forwards the broadcast stream.
 - `lib/src/services/message_analytics_service.dart`: `MessageAnalyticsService`.
   - `record` adds `{messageId, type, occurredAt, origin}` to the queue (SharedPreferences
     `pushfire_message_events`, JSON list), then `flush`. One event per (`messageId`, `type`). Max
@@ -69,8 +74,10 @@ request). Ported from the uncommitted draft in the `flutter-push-analytics` work
 ## Testing
 
 - `test/services/notification_events_test.dart`: link parsing; background tap emits and reports;
-  a non-PushFire push is emitted but not reported; the initial message is read once and returned
-  on every call; a failing Firebase call gives null; dedupe; foreground delivered; `403
+  a non-PushFire push is emitted but not reported; `start` reads the initial message once, reports
+  and emits it; `getInitialNotification` after `start` returns the same value with no second
+  receipt; a listener that subscribes after `start` gets the buffered event, a second listener
+  only later taps; a failing Firebase call gives null; dedupe; foreground delivered; `403
   feature_disabled` stops the session; the background handler sends, skips a push without
   `pf_mid`, and keeps a failed receipt.
 - `test/services/message_analytics_service_test.dart` (ported): payload parsing, body, dedupe, the
@@ -89,9 +96,10 @@ request). Ported from the uncommitted draft in the `flutter-push-analytics` work
   keeps one handler, and the SDK would replace the app's. Each background isolate is a new session,
   so a `403 feature_disabled` there drops the receipt silently. Two isolates can write the queue
   at the same time; the last write wins and a receipt can be lost.
-- **Initial message.** Firebase returns it once. An app that calls
-  `FirebaseMessaging.instance.getInitialMessage()` and `getInitialNotification()` gets the message
-  from only one of them.
+- **Initial message.** Firebase returns it once and the SDK reads it during `initialize()`, so the
+  app's own `FirebaseMessaging.instance.getInitialMessage()` returns null after that. The
+  cold-start tap reaches both `onNotificationOpened` and `getInitialNotification()`: handle it in
+  one of them.
 - **Android background delivery.** FlutterFire's `FlutterFirebaseMessagingReceiver` sends every
   message that arrives while the app is not in the foreground, notification payload included, to
   the background handler. After a force stop Android delivers nothing to the app, so no receipt.

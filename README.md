@@ -453,22 +453,22 @@ or an `https` universal link. The SDK gives you the link and the data when the u
 notification. It does not open the link: your app decides (router, `url_launcher`, ULink).
 
 ```dart
-// A tap while the app runs in the background.
+// Every tap: the one that started the app and each tap while the app runs
+// in the background. Subscribing after initialize() still gets the cold-start tap.
 PushFireSDK.instance.onNotificationOpened.listen((opened) {
   final link = opened.link; // null when the push has no link
   if (link != null) router.go(Uri.parse(link).path);
   print(opened.data); // the full FCM data
 });
-
-// A tap that started the app. Call it once your router is ready.
-final initial = await PushFireSDK.instance.getInitialNotification();
-if (initial?.link != null) router.go(Uri.parse(initial!.link!).path);
 ```
 
-`getInitialNotification()` replaces `FirebaseMessaging.instance.getInitialMessage()`. Firebase
-returns that message only once, so do not call both. The SDK returns the same value on every call.
-If your app reads the Firebase message itself, pass it to
-`PushFireSDK.instance.handleNotificationOpened(message)` so PushFire counts the open.
+The SDK reads `FirebaseMessaging.instance.getInitialMessage()` during `initialize()` and reports
+every open to PushFire. Firebase returns that message only once, so your own call to it after
+`initialize()` returns null. If you need the cold-start tap outside the stream, call
+`PushFireSDK.instance.getInitialNotification()`: it returns the same value on every call and sends
+no second receipt. Handle the cold-start tap in the stream or in `getInitialNotification()`, not
+in both, or the app opens the screen twice. For a tap the SDK cannot see (for example a local
+notification your app showed), call `PushFireSDK.instance.handleNotificationOpened(message)`.
 
 The PushFire API and console send the `link` key from the release that ships the push link
 (backend PR #253). Until then, `link` is null for PushFire pushes; `data` and the tap callback work

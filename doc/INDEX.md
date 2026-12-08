@@ -14,4 +14,4 @@
 - [decisions/004-tag-calls-accept-tag-key.md](decisions/004-tag-calls-accept-tag-key.md) - every SDK accepts a tag key in tag calls (built in 0.7.0)
 - [decisions/005-no-bulk-tag-calls-in-the-beta-sdks.md](decisions/005-no-bulk-tag-calls-in-the-beta-sdks.md) - the React Native and Android betas ship without bulk tag calls
 - [decisions/006-409-device-token-exists-option-a.md](decisions/006-409-device-token-exists-option-a.md) - on 409 `device_token_exists`, use the device that has the token (option A)
-- [decisions/007-initial-message-read-on-request.md](decisions/007-initial-message-read-on-request.md) - the SDK reads the initial message only on request (Proposed)
+- [decisions/007-sdk-reads-every-open.md](decisions/007-sdk-reads-every-open.md) - the SDK reads every notification open itself, the cold-start tap included (Accepted)

@@ -205,18 +205,21 @@ await PushFireSDK.instance.removeTagByKey('paid_plan');
 ### Notification Taps and the Push Link
 
 ```dart
-// Tap while the app runs in the background. The SDK never opens the link.
+// Every tap, the cold-start one included (the SDK reads getInitialMessage()
+// during initialize() and keeps that event for the first listener).
+// The SDK never opens the link.
 PushFireSDK.instance.onNotificationOpened.listen((opened) {
   final String? link = opened.link; // FCM data key `link`
   final Map<String, dynamic> data = opened.data;
 });
 
-// Tap that started the app. Replaces FirebaseMessaging.instance.getInitialMessage():
-// do NOT call both, Firebase returns that message only once.
+// Optional: the cold-start tap outside the stream. Same value on every call,
+// no second receipt. Handle the cold-start tap here OR in the stream, not both.
+// FirebaseMessaging.instance.getInitialMessage() returns null after initialize().
 final PushFireNotificationOpened? initial =
     await PushFireSDK.instance.getInitialNotification();
 
-// The app read the Firebase message itself: report the open.
+// A tap the SDK cannot see (for example a local notification): report the open.
 await PushFireSDK.instance.handleNotificationOpened(remoteMessage);
 ```
 

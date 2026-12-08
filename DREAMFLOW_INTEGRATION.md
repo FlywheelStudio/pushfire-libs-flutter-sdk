@@ -114,10 +114,11 @@ IMPORTANT:
   hash from the PushFire Firebase extension, then call
   PushFireSDK.instance.loginSubscriber(externalId: user.uid, identityHash: hash).
   The SDK stores the hash and clears it on logout.
-- Push links: listen to PushFireSDK.instance.onNotificationOpened and call
-  PushFireSDK.instance.getInitialNotification() once at start. Each result has `link` (the push
-  link, may be null) and `data`. Open the link with the app's router. Do NOT also call
-  FirebaseMessaging.instance.getInitialMessage(): Firebase returns that message only once.
+- Push links: listen to PushFireSDK.instance.onNotificationOpened. It gets every tap, the one
+  that started the app included, also when you subscribe after initialize(). Each event has
+  `link` (the push link, may be null) and `data`. Open the link with the app's router. Do NOT
+  call FirebaseMessaging.instance.getInitialMessage(): the SDK already read it, so it returns
+  null.
 - Do NOT build push open or delivery tracking: the SDK reports it to PushFire automatically
 ```
 
