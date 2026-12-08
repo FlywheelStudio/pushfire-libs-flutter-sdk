@@ -756,9 +756,37 @@ Extension, so the PushFire console can show which delivery numbers are exact.
 **iOS limit.** iOS does not start the Flutter app for a push in the background or for a closed
 app. Only a Notification Service Extension runs then. PushFire sets `mutable-content: 1` on every
 push, so iOS runs an extension if the app has one. The extension reports the receipt with
-`POST track-message-events` and `"origin": "extension"`. The PushFire Swift extension helper is
-not released yet. Until then, iOS delivery for a closed app is an estimate (sent minus failed), and
-opens stay exact.
+`POST track-message-events` and `"origin": "extension"`. Without an extension, iOS delivery for a
+closed app is an estimate (sent minus failed), and opens stay exact.
+
+To get exact iOS delivery, add the PushFire Swift extension helper (Swift SDK 0.5.0 or later):
+
+1. Open `ios/Runner.xcworkspace` in Xcode and add a **Notification Service Extension** target.
+2. Add the package `https://github.com/FlywheelStudio/pushfire-swift-sdk` (0.5.0 or later), and add
+   only its `PushFireNotificationExtension` product to the extension target. This product does not
+   link Firebase.
+3. Subclass `PushFireNotificationService` and give it your public key. The Flutter SDK does not
+   share its configuration through an App Group, so the extension needs the key itself:
+
+   ```swift
+   import PushFireNotificationExtension
+
+   final class NotificationService: PushFireNotificationService {
+       override var apiKey: String? { "pf_pk_your_public_key" }
+   }
+   ```
+
+If the app already has an extension, call the helper from its `didReceive` instead, then call the
+content handler:
+
+```swift
+PushFireDelivery.reportDelivery(of: request, appGroup: nil, apiKey: "pf_pk_your_public_key") {
+    contentHandler(request.content)  // or your changed content
+}
+```
+
+The [Swift SDK README](https://github.com/FlywheelStudio/pushfire-swift-sdk#push-receipts) has the
+details.
 
 ## Device Registration and Recovery
 
