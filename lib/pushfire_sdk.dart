@@ -7,9 +7,11 @@ export 'src/models/subscriber.dart';
 export 'src/models/subscriber_tag.dart';
 export 'src/models/workflow_execution.dart';
 export 'src/models/notification_status.dart';
+export 'src/models/notification_opened.dart';
 export 'src/models/set_notification_result.dart';
 export 'src/exceptions/pushfire_exceptions.dart';
 
+import 'package:firebase_messaging/firebase_messaging.dart' show RemoteMessage;
 import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'src/pushfire_sdk_impl.dart';
@@ -19,6 +21,7 @@ import 'src/models/subscriber.dart';
 import 'src/models/subscriber_tag.dart';
 import 'src/models/workflow_execution.dart';
 import 'src/models/notification_status.dart';
+import 'src/models/notification_opened.dart';
 import 'src/models/set_notification_result.dart';
 
 /// Main PushFire SDK class
@@ -457,6 +460,80 @@ class PushFireSDK {
   Future<bool> openNotificationSettings() async {
     if (kIsWeb) return false;
     return await PushFireSDKImpl.instance.openNotificationSettings();
+  }
+
+  // Notification taps and push receipts
+
+  /// Taps on a notification while the app runs in the background.
+  ///
+  /// Each event carries the push link (`link`, from the FCM data key `link`)
+  /// and the full FCM `data`. The SDK does not open the link: route it
+  /// yourself, for example with your router, `url_launcher` or ULink. The SDK
+  /// also reports the tap as `opened` to PushFire push analytics.
+  ///
+  /// For the tap that started the app, call [getInitialNotification].
+  /// Returns an empty stream on web.
+  Stream<PushFireNotificationOpened> get onNotificationOpened {
+    if (kIsWeb) return const Stream.empty();
+    return PushFireSDKImpl.instance.onNotificationOpened;
+  }
+
+  /// The notification whose tap started the app from the terminated state,
+  /// or null.
+  ///
+  /// Use it in place of `FirebaseMessaging.instance.getInitialMessage()`.
+  /// Firebase returns that message only once, so do not call both. This
+  /// method returns the same value on every call and reports the tap as
+  /// `opened`. Never throws. Returns null on web or before `initialize()`.
+  Future<PushFireNotificationOpened?> getInitialNotification() async {
+    if (kIsWeb || !PushFireSDKImpl.isInitialized) return null;
+    try {
+      return await PushFireSDKImpl.instance.getInitialNotification();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Report that the user opened a PushFire notification that the SDK cannot
+  /// see: a message the app read with
+  /// `FirebaseMessaging.instance.getInitialMessage()` itself, or a tap on a
+  /// local notification the app showed for a push.
+  ///
+  /// The SDK reports taps from `onMessageOpenedApp` and
+  /// [getInitialNotification] by itself. A second report of the same message
+  /// is not sent twice. A message without `pf_mid` is ignored. Never throws.
+  /// Does nothing on web or before `initialize()`.
+  Future<void> handleNotificationOpened(RemoteMessage message) async {
+    if (kIsWeb || !PushFireSDKImpl.isInitialized) return;
+    try {
+      await PushFireSDKImpl.instance.handleNotificationOpened(message);
+    } catch (_) {
+      // Reporting must not fail the host app.
+    }
+  }
+
+  /// Report `delivered` for a push that reached the app's FirebaseMessaging
+  /// background handler.
+  ///
+  /// Call it from your own handler. The SDK does not register one, because
+  /// `FirebaseMessaging.onBackgroundMessage` keeps only one handler:
+  ///
+  /// ```dart
+  /// @pragma('vm:entry-point')
+  /// Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
+  ///   await Firebase.initializeApp();
+  ///   await PushFireSDK.handleBackgroundMessage(message, pushFireConfig);
+  /// }
+  /// ```
+  ///
+  /// Android runs the handler for PushFire pushes. iOS runs it only for a
+  /// push with `content-available`, which PushFire does not set, so delivery
+  /// on iOS needs a Notification Service Extension (see the README). Never
+  /// throws. Does nothing on web.
+  static Future<void> handleBackgroundMessage(
+      RemoteMessage message, PushFireConfig config) async {
+    if (kIsWeb) return;
+    await PushFireSDKImpl.handleBackgroundMessage(message, config);
   }
 
   // Event streams

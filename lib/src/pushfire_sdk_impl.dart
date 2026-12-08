@@ -5,17 +5,22 @@ import 'package:flutter/widgets.dart';
 import 'package:firebase_auth/firebase_auth.dart' show FirebaseAuth, User;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' as sp;
 import 'api/pushfire_api_client.dart';
 import 'config/pushfire_config.dart';
 import 'exceptions/pushfire_exceptions.dart';
 import 'models/device.dart';
+import 'models/notification_opened.dart';
 import 'models/subscriber.dart';
 import 'models/subscriber_tag.dart';
 import 'models/workflow_execution.dart';
 import 'models/notification_status.dart';
 import 'models/set_notification_result.dart';
 import 'services/device_service.dart';
+import 'services/message_analytics_service.dart';
+import 'services/notification_events_service.dart';
 import 'services/subscriber_service.dart';
 import 'services/tag_service.dart';
 import 'services/workflow_service.dart';
@@ -32,6 +37,8 @@ class PushFireSDKImpl with WidgetsBindingObserver {
   late final SubscriberService _subscriberService;
   late final TagService _tagService;
   late final WorkflowService _workflowService;
+  late final MessageAnalyticsService _messageAnalytics;
+  late final NotificationEventsService _notificationEvents;
 
   Device? _currentDevice;
   Subscriber? _currentSubscriber;
@@ -47,6 +54,7 @@ class PushFireSDKImpl with WidgetsBindingObserver {
   StreamSubscription<String>? _fcmTokenRefreshSubscription;
   StreamSubscription<sp.AuthState>? _supabaseAuthSubscription;
   StreamSubscription<User?>? _firebaseAuthSubscription;
+  StreamSubscription<Device>? _analyticsDeviceSubscription;
 
   // The permission check currently in flight, if any. Concurrent callers join
   // it rather than starting a second one. See _guardedPermissionCheck.
@@ -132,8 +140,16 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     _tagService = TagService(_apiClient, _subscriberService);
     _workflowService = WorkflowService(_apiClient);
 
+    // Push receipts and taps. Listen before the first registration, which
+    // can wait seconds for the APNs token: a tap in that time would be lost.
+    _setupNotificationEvents();
+
     // Auto-register device
     await _autoRegisterDevice();
+
+    // Send the receipts an earlier launch or a background isolate left in the
+    // queue, and the capability report.
+    unawaited(_messageAnalytics.flush());
 
     // Set up FCM token refresh listener
     _setupFcmTokenRefreshListener();
@@ -260,6 +276,82 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     unawaited(_subscriberService.retryPendingLogout());
   }
 
+  /// Report push `delivered` and `opened`, and pass taps to the app.
+  void _setupNotificationEvents() {
+    _messageAnalytics = MessageAnalyticsService(
+      _apiClient,
+      getDeviceId: _deviceService.getDeviceId,
+    );
+    Stream<RemoteMessage> guarded(Stream<RemoteMessage> Function() get) {
+      try {
+        return get();
+      } catch (e) {
+        PushFireLogger.warning('Could not listen for push messages', e);
+        return const Stream.empty();
+      }
+    }
+
+    _notificationEvents = NotificationEventsService(
+      _messageAnalytics,
+      onMessage: guarded(() => FirebaseMessaging.onMessage),
+      onMessageOpenedApp: guarded(() => FirebaseMessaging.onMessageOpenedApp),
+      getInitialMessage: () => FirebaseMessaging.instance.getInitialMessage(),
+    );
+    // A device that registers late (for example when the APNs token arrives
+    // after initialize) still gets its capability report and its queue sent.
+    _analyticsDeviceSubscription = _deviceRegisteredController.stream
+        .listen((_) => unawaited(_messageAnalytics.flush()));
+  }
+
+  /// Taps on a notification while the app runs in the background.
+  Stream<PushFireNotificationOpened> get onNotificationOpened =>
+      _notificationEvents.onNotificationOpened;
+
+  /// The notification whose tap started the app, or null. Reports `opened`.
+  Future<PushFireNotificationOpened?> getInitialNotification() {
+    _ensureInitialized();
+    return _notificationEvents.initialNotification();
+  }
+
+  /// Report `opened` for a message the app read itself. Never throws.
+  Future<void> handleNotificationOpened(RemoteMessage message) {
+    _ensureInitialized();
+    return _notificationEvents.reportOpened(message);
+  }
+
+  /// Report `delivered` from the app's FirebaseMessaging background handler.
+  ///
+  /// The handler runs in its own isolate, where the SDK is usually not
+  /// initialized. This sends the receipt with [config] and closes its HTTP
+  /// client. A receipt that cannot be sent stays in the queue for the next
+  /// launch. Each background isolate is a new session: a `403
+  /// feature_disabled` there drops the receipt silently. Never throws.
+  static Future<void> handleBackgroundMessage(
+    RemoteMessage message,
+    PushFireConfig config, {
+    @visibleForTesting http.Client? httpClient,
+  }) async {
+    try {
+      if (_isInitialized && _instance != null) {
+        await _instance!._messageAnalytics.recordDelivered(message.data);
+        return;
+      }
+      if (MessageAnalyticsService.messageIdFrom(message.data) == null) return;
+      final client = PushFireApiClient(config, httpClient: httpClient);
+      try {
+        await MessageAnalyticsService(
+          client,
+          getDeviceId: () async => (await SharedPreferences.getInstance())
+              .getString(DeviceService.deviceIdKey),
+        ).recordDelivered(message.data);
+      } finally {
+        client.dispose();
+      }
+    } catch (e) {
+      PushFireLogger.warning('Could not report a background push', e);
+    }
+  }
+
   /// Set up FCM token refresh listener
   void _setupFcmTokenRefreshListener() {
     // onTokenRefresh is deprecated in firebase_messaging 17; its replacement,
@@ -311,6 +403,8 @@ class PushFireSDKImpl with WidgetsBindingObserver {
       // Check for permission status changes when app comes to foreground
       // Use unawaited since this is a synchronous callback, but guard against overlapping calls
       unawaited(_checkPermissionStatusOnResume());
+      // Retry the push receipts that an earlier send left in the queue.
+      unawaited(_messageAnalytics.flush());
     }
   }
 
@@ -730,6 +824,8 @@ class PushFireSDKImpl with WidgetsBindingObserver {
       logoutSubscriber: logoutSubscriber,
     );
 
+    await _messageAnalytics.clear();
+
     // Reset current state
     _currentDevice = null;
     _currentSubscriber = null;
@@ -793,6 +889,9 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     _supabaseAuthSubscription = null;
     _firebaseAuthSubscription?.cancel();
     _firebaseAuthSubscription = null;
+    _analyticsDeviceSubscription?.cancel();
+    _analyticsDeviceSubscription = null;
+    _notificationEvents.dispose();
 
     _apiClient.dispose();
     _deviceRegisteredController.close();

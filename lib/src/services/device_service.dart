@@ -19,6 +19,9 @@ class DeviceService {
   final PushFireApiClient _apiClient;
   final PushFireConfig _config;
   static const String _deviceIdKey = 'pushfire_device_id';
+
+  /// SharedPreferences key of the stored device id.
+  static const String deviceIdKey = _deviceIdKey;
   static const String _fcmTokenKey = 'pushfire_fcm_token';
   static const String _lastPermissionStatusKey =
       'pushfire_last_permission_status';
