@@ -211,6 +211,36 @@ class PushFireSDK {
     await PushFireSDKImpl.instance.removeTag(tagId);
   }
 
+  /// Add a tag to the current subscriber, named by its tag key
+  ///
+  /// [tagKey] is the readable key of the tag in the PushFire console, for
+  /// example `paid_plan` (1 to 64 characters). Use it instead of the tag ID
+  /// (UUID). The returned tag has [SubscriberTag.tagKey] set and an empty
+  /// [SubscriberTag.tagId].
+  ///
+  /// Throws [ArgumentError] for an empty key or one longer than 64
+  /// characters. Returns null on web.
+  Future<SubscriberTag?> addTagByKey(String tagKey, String value) async {
+    if (kIsWeb) return null;
+    return await PushFireSDKImpl.instance.addTagByKey(tagKey, value);
+  }
+
+  /// Update a tag value for the current subscriber, named by its tag key
+  ///
+  /// See [addTagByKey]. Returns null on web.
+  Future<SubscriberTag?> updateTagByKey(String tagKey, String value) async {
+    if (kIsWeb) return null;
+    return await PushFireSDKImpl.instance.updateTagByKey(tagKey, value);
+  }
+
+  /// Remove a tag from the current subscriber, named by its tag key
+  ///
+  /// See [addTagByKey]. Does nothing on web.
+  Future<void> removeTagByKey(String tagKey) async {
+    if (kIsWeb) return;
+    await PushFireSDKImpl.instance.removeTagByKey(tagKey);
+  }
+
   /// Add multiple tags at once
   ///
   /// Returns empty list on web.

@@ -485,12 +485,13 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     }
   }
 
-  /// Add tag to current subscriber
+  /// Replace the identity hash of the logged-in subscriber
   Future<void> setIdentityHash(String hash) async {
     _ensureInitialized();
     await _subscriberService.setIdentityHash(hash);
   }
 
+  /// Add tag to current subscriber
   Future<SubscriberTag> addTag(String tagId, String value) async {
     _ensureInitialized();
     return await _tagService.addTag(tagId, value);
@@ -506,6 +507,24 @@ class PushFireSDKImpl with WidgetsBindingObserver {
   Future<void> removeTag(String tagId) async {
     _ensureInitialized();
     return await _tagService.removeTag(tagId);
+  }
+
+  /// Add a tag by its tag key
+  Future<SubscriberTag> addTagByKey(String tagKey, String value) async {
+    _ensureInitialized();
+    return await _tagService.addTagByKey(tagKey, value);
+  }
+
+  /// Update a tag by its tag key
+  Future<SubscriberTag> updateTagByKey(String tagKey, String value) async {
+    _ensureInitialized();
+    return await _tagService.updateTagByKey(tagKey, value);
+  }
+
+  /// Remove a tag by its tag key
+  Future<void> removeTagByKey(String tagKey) async {
+    _ensureInitialized();
+    return await _tagService.removeTagByKey(tagKey);
   }
 
   /// Add multiple tags
