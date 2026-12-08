@@ -232,8 +232,8 @@ try {
 The SDK clears the local session even when the logout call fails. When the failure is one a retry
 can fix (offline, timeout, `408`, `429`, `5xx`), the SDK keeps the logout and sends it again when
 the app starts, when it returns to the foreground, and when PushFire says the device still belongs
-to that subscriber. The device then stops getting the old user's pushes. A new login drops the
-saved logout.
+to that subscriber. The device then stops getting the old user's pushes. A new login sends the
+saved logout once first, then logs in whatever the result.
 
 #### Check Subscriber Status
 
@@ -470,8 +470,9 @@ returns that message only once, so do not call both. The SDK returns the same va
 If your app reads the Firebase message itself, pass it to
 `PushFireSDK.instance.handleNotificationOpened(message)` so PushFire counts the open.
 
-Check it on a device with **Send test** in the PushFire console: put a link on the test push, tap
-the notification, and see the link in your listener.
+The PushFire API and console send the `link` key from the release that ships the push link
+(backend PR #253). Until then, `link` is null for PushFire pushes; `data` and the tap callback work
+for every push.
 
 ### 8. Error Handling
 

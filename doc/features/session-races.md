@@ -32,20 +32,20 @@ Android design.
 - `retryPendingLogout()` runs at the end of `initialize()`'s first registration, on each resume
   (`PushFireSDKImpl.runResumeChecks`), and when a register reply names the pending subscriber. It
   ends on success, `subscriber_device_not_found` and final errors, and keeps the entry on a
-  retryable error. A login deletes the entry; a register reply with another subscriber deletes it
-  unsent.
+  retryable error. A login sends the pending logout once first, so the old subscriber leaves the
+  device before `login-subscriber`. Whatever the result, the login goes on and deletes the entry. A register reply with another subscriber deletes the entry unsent.
 - `PushFireSDKImpl.runResumeChecks` (static, testable): no device ID → `registerDevice()`;
   otherwise the permission check and the daily re-register. Then the pending logout, then the
   session ping.
 
 ## Testing
 
-`test/services/session_races_test.dart` (18 tests, real `PushFireApiClient` over `MockClient` with
+`test/services/session_races_test.dart` (20 tests, real `PushFireApiClient` over `MockClient` with
 held responses, timeouts on the async-order tests): login and logout wait for a registration; a
 reply sent during a login is ignored; a current reply still clears; generation changes; 503 and
 network errors saved in secure storage only; 401 and 400 not saved; the retry sends the same
 logout with the hash; kept on 5xx, dropped on a final error and on
-`subscriber_device_not_found`; a login drops it; a register reply triggers or drops it; resume
+`subscriber_device_not_found`; a login sends it first and goes on after a 503 or a final error; a register reply triggers or drops it; resume
 registers a missing device, sends the pending logout, and skips registration when a device exists.
 
 ## Gotchas

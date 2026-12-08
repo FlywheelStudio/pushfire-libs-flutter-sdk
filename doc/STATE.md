@@ -4,7 +4,7 @@
 
 | Feature | Step | Blockers | Doc |
 | --- | --- | --- | --- |
-| Release 0.7.0: session races (#23), 409 option A, tag keys (#25), push receipts, tap callback with the push link (#22) | PR to `main` open; code, tests and docs done | Erik merges and pushes tag `v0.7.0`. Then the public changelog entry and docs guides (CLAUDE.md checklist). Push receipts count only when `feature.push_analytics` is on for a project | [features/session-races.md](features/session-races.md), [features/token-conflict-recovery.md](features/token-conflict-recovery.md), [features/tag-keys.md](features/tag-keys.md), [features/push-analytics.md](features/push-analytics.md) |
+| Release 0.7.0: session races (#23), 409 option A, tag keys (#25), push receipts, tap callback with the push link (#22) | PR #26 to `main` open; code, tests and docs done | Erik merges and pushes tag `v0.7.0`. Then the public changelog entry and docs guides (CLAUDE.md checklist). Push receipts count only when `feature.push_analytics` is on for a project | [features/session-races.md](features/session-races.md), [features/token-conflict-recovery.md](features/token-conflict-recovery.md), [features/tag-keys.md](features/tag-keys.md), [features/push-analytics.md](features/push-analytics.md) |
 
 ## Completed
 

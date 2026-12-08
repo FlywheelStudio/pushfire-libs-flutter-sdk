@@ -2,7 +2,7 @@
 
 Version 0.7.0. Reports push `delivered` and `opened` receipts to PushFire (backend decision 049,
 `track-message-events`, live since backend v1.35.0, gated per project by `feature.push_analytics`)
-and passes taps with the push link to the app (issue #22, backend decision 049 / PR #253). SDK
+and passes taps with the push link to the app (issue #22, backend decision 051 / PR #253, not in production yet). SDK
 decision: [007](../decisions/007-initial-message-read-on-request.md) (initial message read on
 request). Ported from the uncommitted draft in the `flutter-push-analytics` worktree.
 
@@ -92,5 +92,7 @@ request). Ported from the uncommitted draft in the `flutter-push-analytics` work
 - **Initial message.** Firebase returns it once. An app that calls
   `FirebaseMessaging.instance.getInitialMessage()` and `getInitialNotification()` gets the message
   from only one of them.
-- **Android background delivery** relies on FlutterFire running the background handler for a
-  notification message. Not checked on a device in this release.
+- **Android background delivery.** FlutterFire's `FlutterFirebaseMessagingReceiver` sends every
+  message that arrives while the app is not in the foreground, notification payload included, to
+  the background handler. After a force stop Android delivers nothing to the app, so no receipt.
+  Not checked on a device in this release.
