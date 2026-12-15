@@ -4,12 +4,14 @@
 
 | Feature | Step | Blockers | Doc |
 | --- | --- | --- | --- |
-| Release 0.7.0: session races (#23), 409 option A, tag keys (#25), push receipts, tap callback with the push link (#22) | PR #26 to `main` open; code, tests and docs done | Erik merges and pushes tag `v0.7.0`. Then the public changelog entry and docs guides (CLAUDE.md checklist). Push receipts count only when `feature.push_analytics` is on for a project | [features/session-races.md](features/session-races.md), [features/token-conflict-recovery.md](features/token-conflict-recovery.md), [features/tag-keys.md](features/tag-keys.md), [features/push-analytics.md](features/push-analytics.md) |
+| None | | | |
 
 ## Completed
 
 | Feature | Date | Doc |
 | --- | --- | --- |
+| No external ID in logs (0.7.1), deterministic race tests, PRs #29 and #30, tag `v0.7.1` | 2026-12-15 | [decisions/008-no-external-id-in-logs.md](decisions/008-no-external-id-in-logs.md) |
+| Release 0.7.0: session races (#23), 409 option A, tag keys (#25), push receipts, tap callback with the push link (#22), tag `v0.7.0` | 2026-12-08 | [features/push-analytics.md](features/push-analytics.md) |
 | Identity verification (0.6.0), released on pub.dev: tag `v0.6.0`, PR #19; backend live since 2026-12-03 | 2026-12-06 | [features/identity-verification.md](features/identity-verification.md) |
 | Optimal delivery (0.5.0) | 2026-12-05 | [features/optimal-delivery.md](features/optimal-delivery.md) |
 | Device recovery (0.4.0) | 2026-12-01 | [features/device-recovery.md](features/device-recovery.md) |
