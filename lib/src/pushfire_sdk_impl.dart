@@ -103,10 +103,48 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     }
   }
 
+  /// Start the SDK on injected services and message streams instead of
+  /// Firebase, so tests drive the real wiring (listeners, lifecycle observer,
+  /// events) with fakes. Runs the same steps as [initialize] after Firebase
+  /// setup, except the auth provider listeners. Undo with [dispose].
+  @visibleForTesting
+  static Future<PushFireSDKImpl> initializeForTesting(
+    PushFireConfig config, {
+    required PushFireApiClient apiClient,
+    required DeviceService deviceService,
+    required SubscriberService subscriberService,
+    Stream<RemoteMessage> onMessage = const Stream.empty(),
+    Stream<RemoteMessage> onMessageOpenedApp = const Stream.empty(),
+    Future<RemoteMessage?> Function()? getInitialMessage,
+    Stream<String> onTokenRefresh = const Stream.empty(),
+  }) async {
+    if (_isInitialized) {
+      throw StateError('PushFire SDK already initialized');
+    }
+    PushFireLogger.initialize(enableLogging: config.enableLogging);
+    final sdk = PushFireSDKImpl._();
+    _instance = sdk;
+    try {
+      await sdk._start(
+        config,
+        apiClient,
+        deviceService,
+        subscriberService,
+        onMessage: onMessage,
+        onMessageOpenedApp: onMessageOpenedApp,
+        getInitialMessage: getInitialMessage ?? () async => null,
+        onTokenRefresh: () => onTokenRefresh,
+      );
+    } catch (_) {
+      _instance = null;
+      rethrow;
+    }
+    _isInitialized = true;
+    return sdk;
+  }
+
   /// Internal initialization
   Future<void> _initialize(PushFireConfig config) async {
-    _config = config;
-
     // Validate configuration
     if (config.apiKey.isEmpty) {
       throw const PushFireConfigurationException('API key is required');
@@ -127,35 +165,32 @@ class PushFireSDKImpl with WidgetsBindingObserver {
           'Firebase initializeApp() skipped or failed (continuing): $e');
     }
 
-    // Initialize services
-    _apiClient = PushFireApiClient(config);
-    _deviceService = DeviceService(_apiClient, config);
-    _subscriberService = SubscriberService(_apiClient, _deviceService);
-    _subscriberService.onSubscriberDetached = () {
-      // The server moved this device to another subscriber (for example
-      // after an erase). Mirror the cleared session and tell the app.
-      _currentSubscriber = null;
-      _subscriberLoggedOutController.add(null);
-    };
-    _tagService = TagService(_apiClient, _subscriberService);
-    _workflowService = WorkflowService(_apiClient);
+    Stream<RemoteMessage> guarded(Stream<RemoteMessage> Function() get) {
+      try {
+        return get();
+      } catch (e) {
+        PushFireLogger.warning('Could not listen for push messages', e);
+        return const Stream.empty();
+      }
+    }
 
-    // Push receipts and taps. Listen before the first registration, which
-    // can wait seconds for the APNs token: a tap in that time would be lost.
-    _setupNotificationEvents();
-
-    // Auto-register device
-    await _autoRegisterDevice();
-
-    // Send the receipts an earlier launch or a background isolate left in the
-    // queue, and the capability report.
-    unawaited(_messageAnalytics.flush());
-
-    // Set up FCM token refresh listener
-    _setupFcmTokenRefreshListener();
-
-    // Set up app lifecycle observer for permission status monitoring
-    _setupAppLifecycleObserver();
+    final apiClient = PushFireApiClient(config);
+    final deviceService = DeviceService(apiClient, config);
+    await _start(
+      config,
+      apiClient,
+      deviceService,
+      SubscriberService(apiClient, deviceService),
+      onMessage: guarded(() => FirebaseMessaging.onMessage),
+      onMessageOpenedApp: guarded(() => FirebaseMessaging.onMessageOpenedApp),
+      getInitialMessage: () => FirebaseMessaging.instance.getInitialMessage(),
+      // onTokenRefresh is deprecated in firebase_messaging 17; its
+      // replacement, onRegistered, emits a Firebase Installation ID rather
+      // than an FCM token. See DeviceService for why PushFire keeps the token
+      // APIs.
+      // ignore: deprecated_member_use
+      onTokenRefresh: () => FirebaseMessaging.instance.onTokenRefresh,
+    );
 
     // listen for auth events if using any auth provider
     switch (config.authProvider) {
@@ -245,6 +280,53 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     PushFireLogger.info('SDK services initialized');
   }
 
+  /// Wire the services and listeners. Shared by [initialize] and
+  /// [initializeForTesting].
+  Future<void> _start(
+    PushFireConfig config,
+    PushFireApiClient apiClient,
+    DeviceService deviceService,
+    SubscriberService subscriberService, {
+    required Stream<RemoteMessage> onMessage,
+    required Stream<RemoteMessage> onMessageOpenedApp,
+    required Future<RemoteMessage?> Function() getInitialMessage,
+    required Stream<String> Function() onTokenRefresh,
+  }) async {
+    _config = config;
+    _apiClient = apiClient;
+    _deviceService = deviceService;
+    _subscriberService = subscriberService;
+    _subscriberService.onSubscriberDetached = () {
+      // The server moved this device to another subscriber (for example
+      // after an erase). Mirror the cleared session and tell the app.
+      _currentSubscriber = null;
+      _subscriberLoggedOutController.add(null);
+    };
+    _tagService = TagService(_apiClient, _subscriberService);
+    _workflowService = WorkflowService(_apiClient);
+
+    // Push receipts and taps. Listen before the first registration, which
+    // can wait seconds for the APNs token: a tap in that time would be lost.
+    _setupNotificationEvents(
+      onMessage: onMessage,
+      onMessageOpenedApp: onMessageOpenedApp,
+      getInitialMessage: getInitialMessage,
+    );
+
+    // Auto-register device
+    await _autoRegisterDevice();
+
+    // Send the receipts an earlier launch or a background isolate left in the
+    // queue, and the capability report.
+    unawaited(_messageAnalytics.flush());
+
+    // Set up FCM token refresh listener
+    _setupFcmTokenRefreshListener(onTokenRefresh());
+
+    // Set up app lifecycle observer for permission status monitoring
+    _setupAppLifecycleObserver();
+  }
+
   /// Runs an automatic login or logout from an auth listener and logs any
   /// error. The listeners have no caller to receive an error, so an escaped
   /// error would be an uncaught async error in the host app.
@@ -277,25 +359,20 @@ class PushFireSDKImpl with WidgetsBindingObserver {
   }
 
   /// Report push `delivered` and `opened`, and pass taps to the app.
-  void _setupNotificationEvents() {
+  void _setupNotificationEvents({
+    required Stream<RemoteMessage> onMessage,
+    required Stream<RemoteMessage> onMessageOpenedApp,
+    required Future<RemoteMessage?> Function() getInitialMessage,
+  }) {
     _messageAnalytics = MessageAnalyticsService(
       _apiClient,
       getDeviceId: _deviceService.getDeviceId,
     );
-    Stream<RemoteMessage> guarded(Stream<RemoteMessage> Function() get) {
-      try {
-        return get();
-      } catch (e) {
-        PushFireLogger.warning('Could not listen for push messages', e);
-        return const Stream.empty();
-      }
-    }
-
     _notificationEvents = NotificationEventsService(
       _messageAnalytics,
-      onMessage: guarded(() => FirebaseMessaging.onMessage),
-      onMessageOpenedApp: guarded(() => FirebaseMessaging.onMessageOpenedApp),
-      getInitialMessage: () => FirebaseMessaging.instance.getInitialMessage(),
+      onMessage: onMessage,
+      onMessageOpenedApp: onMessageOpenedApp,
+      getInitialMessage: getInitialMessage,
     );
     // Read the tap that started the app now (decision 007), not when the app
     // asks: every open counts.
@@ -356,13 +433,8 @@ class PushFireSDKImpl with WidgetsBindingObserver {
   }
 
   /// Set up FCM token refresh listener
-  void _setupFcmTokenRefreshListener() {
-    // onTokenRefresh is deprecated in firebase_messaging 17; its replacement,
-    // onRegistered, emits a Firebase Installation ID rather than an FCM
-    // token. See DeviceService for why PushFire keeps the token APIs.
-    _fcmTokenRefreshSubscription =
-        // ignore: deprecated_member_use
-        FirebaseMessaging.instance.onTokenRefresh.listen((newToken) async {
+  void _setupFcmTokenRefreshListener(Stream<String> onTokenRefresh) {
+    _fcmTokenRefreshSubscription = onTokenRefresh.listen((newToken) async {
       try {
         PushFireLogger.info('FCM token refreshed');
         PushFireLogger.logFcmToken(newToken);
