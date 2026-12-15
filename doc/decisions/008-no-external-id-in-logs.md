@@ -11,14 +11,17 @@ an email. Device logs reach crash collectors and other tooling.
 
 ## Decision
 
-The SDK never logs the external ID, the email, name, phone, metadata, tag values, the FCM token or
-the identity hash, in a message or in a logged error. A log line that needs to name the subscriber
+The SDK never logs the external ID, the email, name, phone, metadata, tag values, the identity hash
+or the full FCM token (a masked token keeps its first and last 10 characters), in a message or in a
+logged error. Errors that could quote such a value are logged without it: the workflow target
+check does not name the bad value, and a corrupt stored subscriber logs only the error type. A log line that needs to name the subscriber
 uses the PushFire subscriber ID, which the SDK owns. API request and response lines carry field
 names only, and `PushFireLogger.redact` masks `externalId` and `external_id`.
 
 `test/services/log_secrets_test.dart` runs a full session (login, update, tags, logout, the saved
 logout retry, 401, 404 recovery, 409 token conflict and server errors) and fails if any log line
-contains the external ID.
+contains the external ID. `test/auth_auto_login_logging_test.dart` covers the Firebase and Supabase
+auto-login path through `handleAuthSignedIn`, which both listeners call.
 
 ## Alternatives
 

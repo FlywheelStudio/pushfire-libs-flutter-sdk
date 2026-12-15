@@ -851,7 +851,7 @@ void main() {
             throwsA(
               predicate<ArgumentError>(
                 (e) => (e.message as String)
-                    .startsWith('All target values must be valid UUIDs:'),
+                    .startsWith('All target values must be valid UUIDs'),
               ),
             ),
           );
@@ -870,8 +870,9 @@ void main() {
           );
         });
 
-        test('error message includes the invalid target value', () {
-          const badValue = 'xyz-not-uuid';
+        test('error message does not include the invalid target value', () {
+          // An app may pass an external ID (often an email) by mistake.
+          const badValue = 'ada@example.com';
           final request = WorkflowExecutionRequest(
             workflowId: validUuid1,
             type: WorkflowExecutionType.immediate,
@@ -883,8 +884,8 @@ void main() {
             throwsA(
               predicate<ArgumentError>(
                 (e) =>
-                    e.message ==
-                    'All target values must be valid UUIDs: $badValue',
+                    e.message == 'All target values must be valid UUIDs' &&
+                    !e.toString().contains(badValue),
               ),
             ),
           );

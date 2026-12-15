@@ -614,7 +614,10 @@ class SubscriberService {
 
       return Subscriber.fromJson(data);
     } catch (e) {
-      PushFireLogger.warning('Failed to get current subscriber', e);
+      // The type only: a FormatException quotes the stored JSON, which holds
+      // the external ID and profile.
+      PushFireLogger.warning(
+          'Failed to get current subscriber: ${e.runtimeType}');
       return null;
     }
   }

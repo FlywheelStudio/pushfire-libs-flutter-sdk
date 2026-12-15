@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Changed
-- **SDK logs no longer contain the external ID.** With `enableLogging` on, earlier versions logged the external ID at login (`Starting subscriber login: <externalId>`) and the Firebase or Supabase user ID on auto-login. The SDK now never logs the external ID, email, name, phone, tag values, FCM token or identity hash. Log lines that name the subscriber use the PushFire subscriber ID.
+- **SDK logs no longer contain the external ID.** With `enableLogging` on, earlier versions logged the external ID at login (`Starting subscriber login: <externalId>`) and the Firebase or Supabase user ID on auto-login. The SDK now never logs the external ID, email, name, phone, tag values, identity hash or the full FCM token. This includes logged errors: an invalid workflow target and a corrupt stored subscriber no longer put the value in the log. Log lines that name the subscriber use the PushFire subscriber ID.
 
 ## [0.7.0] - 2026-12-08
 
