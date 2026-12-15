@@ -54,8 +54,9 @@ void main() {
           ...(call.data['events'] as List).cast<Map<String, dynamic>>(),
       ];
 
-  Future<void> settle() =>
-      Future<void>.delayed(const Duration(milliseconds: 20));
+  // The fakes answer through microtasks, so draining the queue reaches a
+  // quiet state with no wall-clock wait.
+  Future<void> settle() => drainEventQueue();
 
   group('PushFireNotificationOpened', () {
     test('reads link, data and pf_mid', () {

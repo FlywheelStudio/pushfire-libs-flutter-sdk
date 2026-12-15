@@ -320,9 +320,13 @@ void main() {
       final gate = server.hold('logout-subscriber');
 
       final registration = devices.registerDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // The detach is out and held.
+      await server.waitForCall('logout-subscriber');
+      final generation = subscribers.generation;
       final logout = subscribers.logoutSubscriber();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // The logout has started: it moved the session generation on.
+      await pumpUntil(() => subscribers.generation != generation,
+          reason: 'the logout never started');
       gate.complete();
       await registration;
       await logout;
