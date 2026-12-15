@@ -603,7 +603,7 @@ Full guide: https://www.pushfire.app/docs/guides/identity-verification
 | `authProvider` | AuthProvider | No | `AuthProvider.none` | Authentication provider for automatic subscriber management |
 | `requestNotificationPermission` | bool | No | `true` | Automatically request notification permissions during SDK initialization |
 
-> **Logging & privacy:** When `enableLogging` is `true`, the SDK logs the field names of each API request and response, never their values. It never logs the identity hash or the API key. Some SDK log lines name the external ID, the device ID and tag IDs, so support can trace a request. Logging is **off by default** and uses `dart:developer`. Do not forward SDK logs from production builds with logging enabled.
+> **Logging & privacy:** When `enableLogging` is `true`, the SDK logs the field names of each API request and response, never their values. It never logs the external ID, email, name, phone, metadata, tag values, FCM token, identity hash or API key. Log lines name the PushFire subscriber ID, the device ID and tag IDs, so support can trace a request. Logging is **off by default** and uses `dart:developer`. Do not forward SDK logs from production builds with logging enabled.
 
 ## Notification Permissions
 

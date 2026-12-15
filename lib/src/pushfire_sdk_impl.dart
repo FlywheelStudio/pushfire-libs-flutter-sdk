@@ -213,7 +213,7 @@ class PushFireSDKImpl with WidgetsBindingObserver {
             final current = await _subscriberService.getCurrentSubscriber();
             if (current != null && current.externalId == user.id) {
               PushFireLogger.info(
-                  'Subscriber already logged in as ${user.id}, skipping auto-login');
+                  'Subscriber ${current.id} already logged in, skipping auto-login');
               return;
             }
 
@@ -242,13 +242,13 @@ class PushFireSDKImpl with WidgetsBindingObserver {
         _firebaseAuthSubscription =
             FirebaseAuth.instance.authStateChanges().listen((User? user) async {
           if (user != null) {
-            PushFireLogger.info('User signed in: ${user.uid}');
+            PushFireLogger.info('User signed in');
 
             // Skip if already logged in as this user
             final current = await _subscriberService.getCurrentSubscriber();
             if (current != null && current.externalId == user.uid) {
               PushFireLogger.info(
-                  'Subscriber already logged in as ${user.uid}, skipping auto-login');
+                  'Subscriber ${current.id} already logged in, skipping auto-login');
               return;
             }
 

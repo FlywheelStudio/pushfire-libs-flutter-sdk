@@ -136,7 +136,7 @@ class SubscriberService {
   }) async {
     _generation++;
     try {
-      PushFireLogger.info('Starting subscriber login: $externalId');
+      PushFireLogger.info('Starting subscriber login');
 
       // A registration in flight could answer with the subscriber from before
       // this login and clear it. Wait for it (issue #23).

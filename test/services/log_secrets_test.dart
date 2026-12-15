@@ -16,12 +16,14 @@ const _rotatedHash =
 const _token = 'fcmtok-AAAA-0123456789-SECRETMIDDLE-9876543210-ZZZZ';
 const _rotatedToken = 'fcmtok-BBBB-0123456789-OTHERMIDDLE-9876543210-YYYY';
 const _externalId = 'ext-user-4711';
+// External IDs are often an email.
+const _otherExternalId = 'grace.hopper@example.com';
 
 final _t0 = DateTime.utc(2026, 12, 8, 12);
 
 /// Everything the SDK logs during a full session, with logging on: the
-/// identity hash and the FCM token never appear, in a message or in a logged
-/// error. API request, response and error lines never carry the external ID.
+/// identity hash, the FCM token, the external ID and subscriber PII never
+/// appear, in a message or in a logged error.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -43,8 +45,9 @@ void main() {
     addTearDown(sub.cancel);
   });
 
-  test('a full session never logs the identity hash or the FCM token',
-      () async {
+  test(
+      'a full session never logs the identity hash, FCM token, external ID '
+      'or PII', () async {
     SharedPreferences.setMockInitialValues({});
     final server = TestServer();
     final secure = MemorySecureStore();
@@ -83,6 +86,12 @@ void main() {
     await subscribers.loginSubscriber(
         externalId: _externalId, identityHash: _hash, email: 'a@example.com');
     await tags.addTag('plan', 'gold');
+    await tags.updateTag('plan', 'platinum');
+    await tags.addTagByKey('region', 'eu-west-1');
+    await tags.removeTag('plan');
+    await tags.removeTagByKey('region');
+    server.script('add-subscriber-tag', apiError(500, 'internal'));
+    await expectLater(tags.addTag('plan', 'gold'), throwsA(anything));
     await subscribers.setIdentityHash(_rotatedHash);
     await subscribers.updateSubscriber(
         subscriberId: 'sub-1', externalId: _externalId, name: 'Ada');
@@ -97,13 +106,30 @@ void main() {
     await expectLater(subscribers.logoutSubscriber(), throwsA(anything));
     await subscribers.retryPendingLogout();
 
-    // A wrong hash and a 404 recovery.
+    // A wrong hash and a server error on login.
     server.script(
         'login-subscriber', apiError(401, 'identity_verification_failed'));
     await expectLater(
         subscribers.loginSubscriber(
             externalId: _externalId, identityHash: _hash),
         throwsA(anything));
+    server.script('login-subscriber', apiError(500, 'internal'));
+    await expectLater(subscribers.loginSubscriber(externalId: _externalId),
+        throwsA(anything));
+
+    // The server deleted the device: the login registers again and retries.
+    final registers = server.callsTo('register-device').length;
+    server.script('login-subscriber', apiError(404, 'device_not_found'));
+    await subscribers.loginSubscriber(
+        externalId: _otherExternalId,
+        identityHash: _hash,
+        phone: '+15551234567');
+    expect(server.callsTo('register-device').length, greaterThan(registers),
+        reason: 'the login recovered the device');
+    await subscribers.logoutSubscriber();
+    await subscribers.loginSubscriber(externalId: _externalId);
+
+    // A 404 recovery on the session ping.
     server.script('update-device', apiError(404, 'device_not_found'));
     now = now.add(const Duration(hours: 1));
     await devices.sessionPing();
@@ -120,8 +146,17 @@ void main() {
     // The middle of a token never shows, even masked.
     expect(all, isNot(contains('SECRETMIDDLE')));
     expect(all, isNot(contains('OTHERMIDDLE')));
-    expect(apiLines.join('\n'), isNot(contains(_externalId)));
-    for (final pii in ['a@example.com', 'gold', 'Ada']) {
+    for (final id in [_externalId, _otherExternalId]) {
+      expect(all, isNot(contains(id)), reason: 'logged external ID $id');
+    }
+    for (final pii in [
+      'a@example.com',
+      '+15551234567',
+      'gold',
+      'platinum',
+      'eu-west-1',
+      'Ada',
+    ]) {
       expect(all, isNot(contains(pii)), reason: 'logged $pii');
     }
   });

@@ -51,7 +51,7 @@ void main() {
     tagService = TagService(api, subscriberService);
   });
 
-  test('loginSubscriber logs the externalId but no PII', () async {
+  test('loginSubscriber logs neither the externalId nor PII', () async {
     SharedPreferences.setMockInitialValues({'pushfire_device_id': 'dev-1'});
 
     await subscriberService.loginSubscriber(
@@ -65,6 +65,7 @@ void main() {
 
     final logged = records.join('\n');
     for (final secret in [
+      'user-42',
       'Ada Lovelace',
       'ada@example.com',
       '+15551234567',
@@ -72,8 +73,8 @@ void main() {
     ]) {
       expect(logged.contains(secret), isFalse, reason: 'leaked $secret');
     }
-    // Still traceable: the identifier a support ticket arrives with.
-    expect(logged.contains('user-42'), isTrue);
+    // Still traceable by the PushFire subscriber id.
+    expect(logged.contains('sub-1'), isTrue);
   });
 
   test('addTag logs the tag id but not its value', () async {

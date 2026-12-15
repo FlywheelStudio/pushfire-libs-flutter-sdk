@@ -48,7 +48,7 @@ void main() {
       expect(redacted['pushNotificationEnabled'], true);
     });
 
-    test('redacts subscriber PII but keeps externalId and the shape', () {
+    test('redacts subscriber PII and externalId but keeps the shape', () {
       final body = {
         'data': {
           'deviceId': 'dev-1',
@@ -70,12 +70,14 @@ void main() {
       // control what an integrator puts in there.
       expect(data['metadata'], '<redacted>');
 
-      // Identifiers stay: they are what a support ticket is traced by.
-      expect(data['externalId'], 'user-42');
+      // The external ID is the app's user ID, often an email. PushFire's own
+      // ids stay: they are what a support ticket is traced by.
+      expect(data['externalId'], '<redacted>');
       expect(data['deviceId'], 'dev-1');
 
       final rendered = '$redacted';
       for (final secret in [
+        'user-42',
         'Ada Lovelace',
         'ada@example.com',
         '+15551234567',
@@ -122,7 +124,7 @@ void main() {
       final list = redacted['subscribers'] as List;
       expect((list[0] as Map)['email'], '<redacted>');
       expect((list[1] as Map)['email'], '<redacted>');
-      expect((list[0] as Map)['externalId'], 'a');
+      expect((list[0] as Map)['externalId'], '<redacted>');
     });
   });
 
