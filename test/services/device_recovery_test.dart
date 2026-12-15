@@ -381,6 +381,76 @@ void main() {
           ['update-device', 'register-device', 'update-device']);
     });
 
+    test('backoff: 30s, doubles on each failure, caps at 1h', () async {
+      seed(registeredAt: _t0);
+      wire();
+      const notFound = PushFireApiException('Device not found',
+          code: 'device_not_found', statusCode: 404);
+      // Every recovery fails: register-device answers 500.
+      for (var i = 0; i < 40; i++) {
+        server.script(
+            'register-device', _newShape(500, 'internal_error', 'Internal'));
+      }
+
+      /// True when the recovery ran (called register-device), false when the
+      /// backoff skipped it. Both throw.
+      Future<bool> attempt() async {
+        final before = server.endpoints.length;
+        await expectLater(
+            devices.recoverAndRetry(notFound, (_) async {}), throwsA(anything));
+        return server.endpoints.length > before;
+      }
+
+      expect(await attempt(), isTrue, reason: 'the first recovery runs');
+      var expected = DeviceService.initialRecoveryBackoff;
+      expect(expected, const Duration(seconds: 30));
+      final waits = <Duration>[];
+      for (var failures = 1; failures <= 10; failures++) {
+        final failedAt = now;
+        now = failedAt.add(expected - const Duration(seconds: 1));
+        expect(await attempt(), isFalse,
+            reason: 'still backing off ${expected - const Duration(seconds: 1)}'
+                ' after failure $failures');
+        now = failedAt.add(expected);
+        expect(await attempt(), isTrue,
+            reason: 'runs again $expected after failure $failures');
+        waits.add(expected);
+        expected = expected * 2 > DeviceService.maxRecoveryBackoff
+            ? DeviceService.maxRecoveryBackoff
+            : expected * 2;
+      }
+      expect(waits.map((d) => d.inSeconds), [
+        30, 60, 120, 240, 480, 960, 1920, 3600, 3600, 3600, //
+      ]);
+      expect(DeviceService.maxRecoveryBackoff, const Duration(hours: 1));
+    });
+
+    test('a successful recovery resets the backoff to 30s', () async {
+      seed(registeredAt: _t0);
+      wire();
+      const notFound = PushFireApiException('Device not found',
+          code: 'device_not_found', statusCode: 404);
+      Future<void> fail() async {
+        server.script(
+            'register-device', _newShape(500, 'internal_error', 'Internal'));
+        await expectLater(
+            devices.recoverAndRetry(notFound, (_) async {}), throwsA(anything));
+      }
+
+      await fail();
+      now = now.add(const Duration(seconds: 30));
+      await fail(); // backoff now 60s
+      now = now.add(const Duration(seconds: 60));
+      await devices.recoverAndRetry(notFound, (_) async {}); // succeeds
+
+      await fail();
+      final calls = server.calls.length;
+      now = now.add(const Duration(seconds: 30));
+      await fail();
+      expect(server.calls.length, calls + 1,
+          reason: 'after a success the next wait is 30s again, not 120s');
+    });
+
     test('a gateway 404 does not start a recovery', () async {
       seed(registeredAt: _t0);
       wire();

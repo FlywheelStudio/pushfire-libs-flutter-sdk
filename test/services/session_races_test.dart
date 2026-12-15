@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -76,9 +77,9 @@ void main() {
       final release = server.hold('register-device');
 
       final registration = devices.registerDevice();
-      await Future<void>.delayed(Duration.zero);
+      await server.waitForCall('register-device');
       final login = subscribers.loginSubscriber(externalId: 'user-1');
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await drainEventQueue();
       expect(server.endpoints, ['register-device'],
           reason: 'login must not start before the registration ends');
 
@@ -98,11 +99,11 @@ void main() {
       final releaseRegister = server.hold('register-device');
 
       final login = subscribers.loginSubscriber(externalId: 'user-1');
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await server.waitForCall('login-subscriber');
       // A token refresh or resume starts a registration while the login
       // request is out. Its reply names the old anonymous subscriber.
       final registration = devices.registerDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await server.waitForCall('register-device');
 
       releaseLogin.complete();
       await login;
@@ -131,9 +132,9 @@ void main() {
       final release = server.hold('register-device');
 
       final registration = devices.registerDevice();
-      await Future<void>.delayed(Duration.zero);
+      await server.waitForCall('register-device');
       final logout = subscribers.logoutSubscriber();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await drainEventQueue();
       expect(server.endpoints, ['register-device']);
 
       release.complete();
@@ -189,18 +190,112 @@ void main() {
       expect(await failing.pendingLogout(), isNotNull);
     });
 
+    test('a timeout is saved', () async {
+      seed(subscriber: loggedIn);
+      wire();
+      // What the client's own timeout throws, without waiting for it.
+      final slow = PushFireApiClient(testConfig,
+          httpClient:
+              MockClient((_) async => throw TimeoutException('no answer')));
+      final failing = SubscriberService(slow, devices,
+          identityHashStore: IdentityHashStore(secure), secureStore: secure);
+      await expectLater(
+          failing.logoutSubscriber(), throwsA(isA<PushFireNetworkException>()));
+      expect(await failing.pendingLogout(),
+          (deviceId: 'dev-1', subscriberId: 'sub-1'));
+    });
+
+    for (final (status, code) in [
+      (408, 'request_timeout'),
+      (429, 'rate_limited'),
+      (500, 'internal_error'),
+      (502, 'bad_gateway'),
+    ]) {
+      test('a $status is saved for retry', () async {
+        seed(subscriber: loggedIn);
+        wire();
+        server.script('logout-subscriber', apiError(status, code));
+        await expectLater(subscribers.logoutSubscriber(),
+            throwsA(isA<PushFireApiException>()));
+        expect(await subscribers.pendingLogout(),
+            (deviceId: 'dev-1', subscriberId: 'sub-1'));
+        expect(await subscribers.getSubscriberId(), isNull);
+      });
+    }
+
     for (final (status, code) in [
       (401, 'identity_verification_required'),
+      (401, 'identity_verification_failed'),
       (400, 'validation_error'),
+      (403, 'forbidden'),
+      (404, 'not_found'),
+      (409, 'conflict'),
+      (422, 'unprocessable'),
     ]) {
-      test('a final $status is not saved', () async {
+      test('a final $status $code is not saved', () async {
         seed(subscriber: loggedIn);
         wire();
         server.script('logout-subscriber', apiError(status, code));
         await expectLater(subscribers.logoutSubscriber(), throwsA(anything));
         expect(await subscribers.pendingLogout(), isNull);
+        expect(
+            secure.values, isNot(contains(SubscriberService.pendingLogoutKey)));
       });
     }
+
+    test('subscriber_device_not_found is not saved and does not throw',
+        () async {
+      seed(subscriber: loggedIn);
+      wire();
+      server.script(
+          'logout-subscriber', apiError(404, 'subscriber_device_not_found'));
+      await subscribers.logoutSubscriber();
+      expect(await subscribers.pendingLogout(), isNull);
+      expect(await subscribers.getSubscriberId(), isNull);
+    });
+
+    test('device_not_found is not saved: re-registering logs out', () async {
+      seed(subscriber: loggedIn);
+      wire();
+      server.script('logout-subscriber', apiError(404, 'device_not_found'));
+      await subscribers.logoutSubscriber();
+      expect(await subscribers.pendingLogout(), isNull);
+      expect(server.callsTo('register-device'), hasLength(1));
+    });
+
+    test('isRetryableLogoutError', () {
+      PushFireApiException api(String m, {int? statusCode}) =>
+          PushFireApiException(m, statusCode: statusCode);
+      expect(SubscriberService.isRetryableLogoutError(api('x')), isTrue,
+          reason: 'no status: no response');
+      for (final status in [408, 429, 500, 503, 504]) {
+        expect(
+            SubscriberService.isRetryableLogoutError(
+                api('x', statusCode: status)),
+            isTrue,
+            reason: '$status');
+      }
+      for (final status in [400, 401, 403, 404, 409, 422]) {
+        expect(
+            SubscriberService.isRetryableLogoutError(
+                api('x', statusCode: status)),
+            isFalse,
+            reason: '$status');
+      }
+      expect(
+          SubscriberService.isRetryableLogoutError(
+              const PushFireNetworkException('offline')),
+          isTrue);
+      expect(
+          SubscriberService.isRetryableLogoutError(
+              const PushFireIdentityVerificationRequiredException('x')),
+          isFalse);
+      expect(
+          SubscriberService.isRetryableLogoutError(
+              const PushFireSubscriberException('x')),
+          isFalse);
+      expect(SubscriberService.isRetryableLogoutError(StateError('x')), isTrue);
+    });
 
     test('the retry sends the same logout with the hash, then forgets it',
         () async {
@@ -308,7 +403,9 @@ void main() {
           ? {'deviceId': 'dev-1', 'subscriberId': 'sub-1'}
           : {'success': true};
       await devices.registerDevice();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      // The resend runs off the registration: wait for it, then for its end.
+      await server.waitForCall('logout-subscriber', count: 2);
+      await subscribers.retryPendingLogout();
 
       expect(server.callsTo('logout-subscriber'), hasLength(2));
       expect(await subscribers.pendingLogout(), isNull);
@@ -321,7 +418,7 @@ void main() {
       await expectLater(subscribers.logoutSubscriber(), throwsA(anything));
 
       await devices.registerDevice(); // answers sub-anon
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await drainEventQueue();
       expect(server.callsTo('logout-subscriber'), hasLength(1));
       expect(await subscribers.pendingLogout(), isNull);
     });

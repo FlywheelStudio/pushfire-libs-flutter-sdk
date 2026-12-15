@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_test/flutter_test.dart' show TestFailure;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:pushfire_sdk/src/api/pushfire_api_client.dart';
@@ -71,6 +72,7 @@ class TestServer {
             : (json.decode(req.body) as Map).cast<String, dynamic>(),
         req.headers[PushFireApiClient.identityHashHeader],
       ));
+      _notifyWaiters();
       final holds = _holds[endpoint];
       if (holds != null && holds.isNotEmpty) {
         await holds.removeAt(0).future;
@@ -88,6 +90,27 @@ class TestServer {
     final completer = Completer<void>();
     (_holds[endpoint] ??= []).add(completer);
     return completer;
+  }
+
+  final _waiters = <(String, int, Completer<void>)>[];
+
+  /// Completes once [count] requests to [endpoint] have arrived (at once
+  /// when they already have). A held request counts when it arrives, before
+  /// its hold is released. Lets a test order steps without sleeping.
+  Future<void> waitForCall(String endpoint, {int count = 1}) {
+    if (callsTo(endpoint).length >= count) return Future<void>.value();
+    final completer = Completer<void>();
+    _waiters.add((endpoint, count, completer));
+    return completer.future;
+  }
+
+  void _notifyWaiters() {
+    _waiters.removeWhere((w) {
+      final (endpoint, count, completer) = w;
+      if (callsTo(endpoint).length < count) return false;
+      completer.complete();
+      return true;
+    });
   }
 
   Map<String, dynamic> Function(String endpoint) defaultBody = (endpoint) {
@@ -121,3 +144,23 @@ http.Response apiError(int status, String code, [String? message]) =>
           ],
         }),
         status);
+
+/// Runs every pending microtask and zero-length timer, [rounds] times over.
+/// The fakes complete through microtasks only, so this reaches a quiet state
+/// without waiting on the wall clock.
+Future<void> drainEventQueue([int rounds = 20]) async {
+  for (var i = 0; i < rounds; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+/// Drains the event queue until [condition] holds. Fails, rather than hangs,
+/// when it never does.
+Future<void> pumpUntil(bool Function() condition,
+    {int rounds = 1000, String reason = 'condition never held'}) async {
+  for (var i = 0; i < rounds; i++) {
+    if (condition()) return;
+    await Future<void>.delayed(Duration.zero);
+  }
+  if (!condition()) throw TestFailure(reason);
+}
