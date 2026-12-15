@@ -287,9 +287,6 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     _setupAppLifecycleObserver();
   }
 
-  /// Runs an automatic login or logout from an auth listener and logs any
-  /// error. The listeners have no caller to receive an error, so an escaped
-  /// error would be an uncaught async error in the host app.
   /// Auto-login for a user the auth provider reports as signed in. Shared by
   /// the Firebase and Supabase listeners. Empty strings count as absent.
   ///
@@ -330,6 +327,9 @@ class PushFireSDKImpl with WidgetsBindingObserver {
     await runGuardedAuthAction('Auto-logout', logoutSubscriber);
   }
 
+  /// Runs an automatic login or logout from an auth listener and logs any
+  /// error. The listeners have no caller to receive an error, so an escaped
+  /// error would be an uncaught async error in the host app.
   @visibleForTesting
   static Future<void> runGuardedAuthAction(
       String label, Future<Object?> Function() action) async {
