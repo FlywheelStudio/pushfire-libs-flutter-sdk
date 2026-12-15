@@ -173,10 +173,12 @@ class WorkflowExecutionRequest {
       throw ArgumentError('workflowId must be a valid UUID');
     }
 
-    // Validate UUID format for target values
+    // Validate UUID format for target values. The message never names the
+    // value: an app may pass an external ID (often an email) by mistake, and
+    // the error is logged.
     for (final value in target.values) {
       if (!uuidRegex.hasMatch(value)) {
-        throw ArgumentError('All target values must be valid UUIDs: $value');
+        throw ArgumentError('All target values must be valid UUIDs');
       }
     }
   }

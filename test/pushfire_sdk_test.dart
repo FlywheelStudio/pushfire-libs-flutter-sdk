@@ -286,8 +286,12 @@ void main() {
       resume();
       await server.waitForCall('logout-subscriber', count: 2);
       await subscribers.retryPendingLogout();
+      resume();
+      await drainEventQueue();
 
       expect(await subscribers.pendingLogout(), isNull);
+      // The failed call and one resend: a confirmed logout is not sent again.
+      expect(server.callsTo('logout-subscriber'), hasLength(2));
     });
   });
 

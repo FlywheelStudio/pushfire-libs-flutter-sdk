@@ -97,11 +97,21 @@ class TestServer {
   /// Completes once [count] requests to [endpoint] have arrived (at once
   /// when they already have). A held request counts when it arrives, before
   /// its hold is released. Lets a test order steps without sleeping.
-  Future<void> waitForCall(String endpoint, {int count = 1}) {
+  ///
+  /// Throws a [TestFailure] naming [endpoint] when the requests have not
+  /// arrived within [timeout], instead of hanging to the test time limit.
+  Future<void> waitForCall(String endpoint,
+      {int count = 1, Duration timeout = const Duration(seconds: 5)}) {
     if (callsTo(endpoint).length >= count) return Future<void>.value();
     final completer = Completer<void>();
-    _waiters.add((endpoint, count, completer));
-    return completer.future;
+    final waiter = (endpoint, count, completer);
+    _waiters.add(waiter);
+    return completer.future.timeout(timeout, onTimeout: () {
+      _waiters.remove(waiter);
+      throw TestFailure('Timed out after ${timeout.inMilliseconds} ms waiting '
+          'for $count call(s) to $endpoint; got '
+          '${callsTo(endpoint).length}');
+    });
   }
 
   void _notifyWaiters() {

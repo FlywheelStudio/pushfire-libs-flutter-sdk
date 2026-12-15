@@ -15,3 +15,4 @@
 - [decisions/005-no-bulk-tag-calls-in-the-beta-sdks.md](decisions/005-no-bulk-tag-calls-in-the-beta-sdks.md) - the React Native and Android betas ship without bulk tag calls
 - [decisions/006-409-device-token-exists-option-a.md](decisions/006-409-device-token-exists-option-a.md) - on 409 `device_token_exists`, use the device that has the token (option A)
 - [decisions/007-sdk-reads-every-open.md](decisions/007-sdk-reads-every-open.md) - the SDK reads every notification open itself, the cold-start tap included (Accepted)
+- [decisions/008-no-external-id-in-logs.md](decisions/008-no-external-id-in-logs.md) - the SDK never logs the external ID or subscriber PII (Accepted)

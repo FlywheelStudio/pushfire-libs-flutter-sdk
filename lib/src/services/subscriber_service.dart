@@ -136,7 +136,7 @@ class SubscriberService {
   }) async {
     _generation++;
     try {
-      PushFireLogger.info('Starting subscriber login: $externalId');
+      PushFireLogger.info('Starting subscriber login');
 
       // A registration in flight could answer with the subscriber from before
       // this login and clear it. Wait for it (issue #23).
@@ -614,7 +614,10 @@ class SubscriberService {
 
       return Subscriber.fromJson(data);
     } catch (e) {
-      PushFireLogger.warning('Failed to get current subscriber', e);
+      // The type only: a FormatException quotes the stored JSON, which holds
+      // the external ID and profile.
+      PushFireLogger.warning(
+          'Failed to get current subscriber: ${e.runtimeType}');
       return null;
     }
   }

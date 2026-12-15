@@ -61,7 +61,7 @@ class PushFireLogger {
   }
 
   /// Keys whose values must never reach a log line: the FCM token, which is a
-  /// send capability, and subscriber PII.
+  /// send capability, and subscriber PII, including the external ID.
   ///
   /// Both casings are listed because the SDK sends camelCase but the server may
   /// echo snake_case back.
@@ -74,6 +74,9 @@ class PushFireLogger {
     'metadata',
     // Tag values routinely hold an email, plan or region.
     'value',
+    // The app's user ID, often an email.
+    'externalId',
+    'external_id',
   };
 
   static const String _redacted = '<redacted>';

@@ -208,32 +208,13 @@ class PushFireSDKImpl with WidgetsBindingObserver {
                   event == sp.AuthChangeEvent.userUpdated) &&
               session != null) {
             final user = session.user;
-
-            // Skip if already logged in as this user
-            final current = await _subscriberService.getCurrentSubscriber();
-            if (current != null && current.externalId == user.id) {
-              PushFireLogger.info(
-                  'Subscriber already logged in as ${user.id}, skipping auto-login');
-              return;
-            }
-
-            final email =
-                user.email == null || user.email == '' ? null : user.email;
-            final phone =
-                user.phone == null || user.phone == '' ? null : user.phone;
-            final name = user.userMetadata?['full_name'] == null ||
-                    user.userMetadata?['full_name'] == ''
-                ? null
-                : user.userMetadata?['full_name'];
-            await runGuardedAuthAction(
-                'Auto-login',
-                () => loginSubscriber(
-                    externalId: user.id,
-                    email: email,
-                    phone: phone,
-                    name: name));
+            await handleAuthSignedIn(
+                externalId: user.id,
+                email: user.email,
+                phone: user.phone,
+                name: user.userMetadata?['full_name']);
           } else if (event == sp.AuthChangeEvent.signedOut) {
-            await runGuardedAuthAction('Auto-logout', logoutSubscriber);
+            await handleAuthSignedOut();
           }
         });
         break;
@@ -242,34 +223,13 @@ class PushFireSDKImpl with WidgetsBindingObserver {
         _firebaseAuthSubscription =
             FirebaseAuth.instance.authStateChanges().listen((User? user) async {
           if (user != null) {
-            PushFireLogger.info('User signed in: ${user.uid}');
-
-            // Skip if already logged in as this user
-            final current = await _subscriberService.getCurrentSubscriber();
-            if (current != null && current.externalId == user.uid) {
-              PushFireLogger.info(
-                  'Subscriber already logged in as ${user.uid}, skipping auto-login');
-              return;
-            }
-
-            final name = user.displayName == null || user.displayName == ''
-                ? null
-                : user.displayName;
-            final email =
-                user.email == null || user.email == '' ? null : user.email;
-            final phone = user.phoneNumber == null || user.phoneNumber == ''
-                ? null
-                : user.phoneNumber;
-            await runGuardedAuthAction(
-                'Auto-login',
-                () => loginSubscriber(
-                    externalId: user.uid,
-                    email: email,
-                    name: name,
-                    phone: phone));
+            await handleAuthSignedIn(
+                externalId: user.uid,
+                email: user.email,
+                name: user.displayName,
+                phone: user.phoneNumber);
           } else {
-            PushFireLogger.info('User signed out');
-            await runGuardedAuthAction('Auto-logout', logoutSubscriber);
+            await handleAuthSignedOut();
           }
         });
         break;
@@ -325,6 +285,46 @@ class PushFireSDKImpl with WidgetsBindingObserver {
 
     // Set up app lifecycle observer for permission status monitoring
     _setupAppLifecycleObserver();
+  }
+
+  /// Auto-login for a user the auth provider reports as signed in. Shared by
+  /// the Firebase and Supabase listeners. Empty strings count as absent.
+  ///
+  /// Never logs [externalId] or the profile: log lines name the PushFire
+  /// subscriber id.
+  @visibleForTesting
+  Future<void> handleAuthSignedIn({
+    required String externalId,
+    Object? email,
+    Object? name,
+    Object? phone,
+  }) async {
+    PushFireLogger.info('User signed in');
+
+    // Skip if already logged in as this user
+    final current = await _subscriberService.getCurrentSubscriber();
+    if (current != null && current.externalId == externalId) {
+      PushFireLogger.info(
+          'Subscriber ${current.id} already logged in, skipping auto-login');
+      return;
+    }
+
+    String? present(Object? value) =>
+        value is String && value.isNotEmpty ? value : null;
+    await runGuardedAuthAction(
+        'Auto-login',
+        () => loginSubscriber(
+            externalId: externalId,
+            email: present(email),
+            name: present(name),
+            phone: present(phone)));
+  }
+
+  /// Auto-logout for a user the auth provider reports as signed out.
+  @visibleForTesting
+  Future<void> handleAuthSignedOut() async {
+    PushFireLogger.info('User signed out');
+    await runGuardedAuthAction('Auto-logout', logoutSubscriber);
   }
 
   /// Runs an automatic login or logout from an auth listener and logs any
